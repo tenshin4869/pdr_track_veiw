@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from seatcount.anchors import AnchorConfig, detect_turns, extract_anchors
+from seatcount.anchors import AnchorConfig, TurnConfig, detect_turns, extract_anchors
 
 FS = 100.0
 
@@ -153,3 +153,23 @@ def test_split_cluster_false_positive_rate_is_low():
         for xy in (rng.normal(0, (0.4, 0.3), (120, 2)), rng.standard_t(3, (120, 2)) * (0.3, 0.22)):
             splits += len(split_cluster(xy, np.arange(len(xy)).astype(str), SPLIT_CFG)[0]) > 1
     assert splits <= 2  # of 120 clusters
+
+
+def test_long_turn_is_split_at_rate_valleys():
+    # right 90 deg in 1 s, slows to 20 deg over 0.6 s (still above the 20 deg/s threshold),
+    # right 90 deg again in 1 s: one run of -200 deg without splitting, two corners with it
+    sig, steps = _walk([0, 0, -90, -110, -200, -200], [2, 1, 0.6, 1, 2])
+
+    whole = detect_turns(sig, steps, 0, 7, TurnConfig(split_at_valleys=False))
+    assert len(whole) == 1 and np.degrees(whole.dtheta_rad.iloc[0]) < -150
+    parts = detect_turns(sig, steps, 0, 7, TurnConfig(split_at_valleys=True))
+    assert list(parts.direction) == ["R", "R"]
+    assert (np.degrees(parts.dtheta_rad) < -60).all()
+    assert parts.t_mid.iloc[0] < 3.6 < parts.t_mid.iloc[1]
+
+
+def test_brief_slowdown_inside_one_turn_is_not_split():
+    # one right turn of 90 deg with a 0.2 s slowdown in the middle: valleys too close
+    sig, steps = _walk([0, 0, -45, -50, -90, -90], [2, 0.5, 0.2, 0.5, 2])
+    turns = detect_turns(sig, steps, 0, 5.2, TurnConfig(split_at_valleys=True))
+    assert len(turns) == 1 and np.degrees(turns.dtheta_rad.iloc[0]) < -60

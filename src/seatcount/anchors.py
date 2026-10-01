@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
-from scipy.signal import butter, filtfilt
+from scipy.signal import butter, filtfilt, find_peaks
 from sklearn.cluster import DBSCAN
 from sklearn.mixture import GaussianMixture
 
@@ -20,6 +20,13 @@ class TurnConfig:
     rate_thr_deg_s: float = 20.0  # turning while |heading rate| exceeds this
     merge_gap_s: float = 0.3  # merge same-direction turning runs separated by less than this
     min_turn_deg: float = 30.0  # minimum total heading change of one turn
+    # Splitting a long turning run at the valleys of the heading rate: each valley (local extreme
+    # of the rate in the turn direction) is one corner (e.g. route 8: three right corners round
+    # the table detected as one -250 deg turn). See docs/notes/pipeline.md.
+    split_at_valleys: bool = False  # pending decision (2026-10-01); see scripts/03m
+    valley_smooth_hz: float = 1.0  # weaker smoothing, so neighbouring corners give separate valleys
+    valley_prominence_deg_s: float = 10.0  # a valley must stand out this much from its neighbours
+    valley_min_sep_s: float = 0.6  # valleys closer than this belong to the same corner
 
 
 @dataclass(frozen=True)
@@ -58,12 +65,14 @@ def detect_turns(
     The turn point (x, y) is where half of the turn's heading change has been reached.
     """
     cfg = cfg or TurnConfig()
-    cols = ["t_start", "t_end", "t_mid", "x", "y", "dtheta_rad", "direction"]
+    cols = ["t_start", "t_end", "t_mid", "x", "y", "dtheta_rad", "direction", "part", "n_parts"]
     t = signals["t"].to_numpy()
     fs = (len(t) - 1) / (t[-1] - t[0])
     b, a = butter(2, cfg.smooth_hz / (fs / 2))
     h = filtfilt(b, a, signals["heading_rad"].to_numpy())
     rate = np.degrees(np.gradient(h, t))
+    bv, av = butter(2, cfg.valley_smooth_hz / (fs / 2))
+    rate_v = np.degrees(np.gradient(filtfilt(bv, av, signals["heading_rad"].to_numpy()), t))
     in_walk = (t >= t_start) & (t <= t_end)
 
     runs = []  # (start_idx, end_idx_exclusive, sign)
@@ -78,24 +87,60 @@ def detect_turns(
 
     rows = []
     for s, e, sign in sorted(runs):
-        dtheta = h[e - 1] - h[s]
-        if abs(np.degrees(dtheta)) < cfg.min_turn_deg:
+        if abs(np.degrees(h[e - 1] - h[s])) < cfg.min_turn_deg:
             continue
-        half = h[s] + dtheta / 2
-        i_mid = s + int(np.argmax(sign * (h[s:e] - half) >= 0))
-        t_mid = t[i_mid]
-        rows.append(
-            dict(
-                t_start=t[s],
-                t_end=t[e - 1],
-                t_mid=t_mid,
-                x=np.interp(t_mid, steps["t"], steps["x"]),
-                y=np.interp(t_mid, steps["t"], steps["y"]),
-                dtheta_rad=dtheta,
-                direction="L" if sign > 0 else "R",
+        parts = _split_run(s, e, sign, h, rate_v, fs, cfg) if cfg.split_at_valleys else [(s, e)]
+        for k, (ps, pe) in enumerate(parts):
+            dtheta = h[pe - 1] - h[ps]
+            half = h[ps] + dtheta / 2
+            i_mid = ps + int(np.argmax(sign * (h[ps:pe] - half) >= 0))
+            t_mid = t[i_mid]
+            rows.append(
+                dict(
+                    t_start=t[ps],
+                    t_end=t[pe - 1],
+                    t_mid=t_mid,
+                    x=np.interp(t_mid, steps["t"], steps["x"]),
+                    y=np.interp(t_mid, steps["t"], steps["y"]),
+                    dtheta_rad=dtheta,
+                    direction="L" if sign > 0 else "R",
+                    part=k,
+                    n_parts=len(parts),
+                )
             )
-        )
     return pd.DataFrame(rows, columns=cols)
+
+
+def _split_run(
+    s: int, e: int, sign: int, h: np.ndarray, rate_v: np.ndarray, fs: float, cfg: TurnConfig
+) -> list[tuple[int, int]]:
+    """Split one turning run [s, e) at the valleys of the heading rate (one valley = one corner).
+
+    Valleys are local extremes of the rate in the turn direction with prominence
+    >= cfg.valley_prominence_deg_s, at least cfg.valley_min_sep_s apart; the cut between two
+    valleys is where the rate comes back the most. Parts turning less than cfg.min_turn_deg are
+    merged into a neighbour.
+    """
+    seg = sign * rate_v[s:e]
+    pk, _ = find_peaks(
+        seg, prominence=cfg.valley_prominence_deg_s, distance=max(1, int(cfg.valley_min_sep_s * fs))
+    )
+    if len(pk) < 2:
+        return [(s, e)]
+    cuts = [s + pk[i] + int(np.argmin(seg[pk[i] : pk[i + 1]])) for i in range(len(pk) - 1)]
+    bounds = [s, *cuts, e]
+    parts = [(bounds[i], bounds[i + 1]) for i in range(len(bounds) - 1)]
+
+    def angle(p):
+        return abs(np.degrees(h[p[1] - 1] - h[p[0]]))
+
+    while len(parts) > 1 and min(angle(p) for p in parts) < cfg.min_turn_deg:
+        i = int(np.argmin([angle(p) for p in parts]))
+        j = i + 1 if i + 1 < len(parts) else i - 1
+        lo, hi = min(i, j), max(i, j)
+        parts[lo] = (parts[lo][0], parts[hi][1])
+        del parts[hi]
+    return parts
 
 
 def extract_anchors(

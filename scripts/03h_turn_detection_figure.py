@@ -1,7 +1,7 @@
 """Step 3h: how a turn is detected, shown on one real trajectory (explanation figure).
 
 Usage: uv run python scripts/03h_turn_detection_figure.py [--trial TRIAL_ID]
-Output (git-ignored): outputs/03_anchors/route8/turn_detection_example.png
+Output (git-ignored): outputs/03_anchors/route8/turn_detection_example[_<trial>].png
 """
 
 import argparse
@@ -24,9 +24,10 @@ COL = {"L": "#0072B2", "R": "#D55E00"}
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trial", default=None, help="trial_id (default: a route-7 trial of env 2)")
+    ap.add_argument("--valley-split", action="store_true", help="split long turns at rate valleys")
     args = ap.parse_args()
     configure_style()
-    cfg = TurnConfig()
+    cfg = TurnConfig(split_at_valleys=args.valley_split)
     cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), "route8")
     inv = cache["inventory"]
     tid = args.trial or sorted(inv.trial_id[(inv.environment == 2) & (inv.route == 7)])[10]
@@ -40,6 +41,8 @@ def main() -> None:
     h_raw = np.degrees(sig.heading_rad.to_numpy())
     h = np.degrees(filtfilt(b, a, sig.heading_rad.to_numpy()))
     rate = np.gradient(h, t)
+    bv, av = butter(2, cfg.valley_smooth_hz / (fs / 2))
+    rate_v = np.gradient(np.degrees(filtfilt(bv, av, sig.heading_rad.to_numpy())), t)
     w = (t >= tr["walk_start_s"] - 0.5) & (t <= tr["walk_end_s"] + 0.5)
 
     fig = plt.figure(figsize=(18, 11))
@@ -71,7 +74,7 @@ def main() -> None:
         )
         del m
     draw_layout(ax_map)
-    ax_map.set_xlim(-1, 8)
+    ax_map.set_xlim(-1, 9.5)
     ax_map.set_ylim(-1.5, 5)
     ax_map.set_title(f"① 軌跡と検出した曲がり({tid})", loc="left")
     ax_map.plot([], [], c=COL["L"], lw=5, alpha=0.5, label="左折の区間")
@@ -108,7 +111,17 @@ def main() -> None:
     ax_h.legend(loc="lower left", fontsize=9)
 
     # (3) heading rate with thresholds
-    ax_r.plot(t[w], rate[w], c="k", lw=1.8, label="方位の変化速度(平滑化後)")
+    ax_r.plot(
+        t[w], rate[w], c="k", lw=1.8, label=f"方位の変化速度({cfg.smooth_hz} Hz:曲がり区間の判定)"
+    )
+    ax_r.plot(
+        t[w],
+        rate_v[w],
+        c="#7b3fa0",
+        lw=1.2,
+        ls="--",
+        label=f"方位の変化速度({cfg.valley_smooth_hz} Hz:区間内の谷=角を探す)",
+    )
     for sgn in (1, -1):
         ax_r.axhline(sgn * cfg.rate_thr_deg_s, c="red", ls="--", lw=1)
     ax_r.text(
@@ -133,7 +146,8 @@ def main() -> None:
     ax_r.set_title("③ しきい値を超えて同じ向きに回り続ける区間 = 1つの曲がり", loc="left")
     ax_r.legend(loc="lower left", fontsize=9)
     fig.tight_layout()
-    fig.savefig(OUT / "turn_detection_example.png", dpi=95, bbox_inches="tight")
+    name = "turn_detection_example" + (f"_{tid}" if args.trial else "")
+    fig.savefig(OUT / f"{name}.png", dpi=95, bbox_inches="tight")
     print(tid)
     print(turns.assign(dtheta_deg=np.degrees(turns.dtheta_rad)).round(2).to_string(index=False))
 
