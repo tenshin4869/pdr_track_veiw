@@ -53,8 +53,10 @@ class AnchorConfig:
     # only the first turn of each direction after the previous anchor is a candidate (condition 2:
     # later turns are compared from the anchor they come after, once it exists)
     seq_first_turn_only: bool = True
-    # turns within this many of the trajectory's own steps before the endpoint are the seating
-    # motion (turning to face the table), not corners of the route: not anchor candidates
+    # turns that START within this many of the trajectory's own steps before the endpoint happen
+    # entirely in the last step: the seating motion (turning to face the table), not a corner of
+    # the route, so they are not anchor candidates. Judged at the start, not the middle, so that
+    # a large turn round the table right before the seat (e.g. to seat 7) is kept.
     seq_exclude_final_steps: float = 1.0
 
 
@@ -84,6 +86,7 @@ def detect_turns(
         "part",
         "n_parts",
         "remain",
+        "remain_start",
         "step_len",
     ]
     # walked distance along the (uncorrected) PDR path, from the start point
@@ -129,6 +132,7 @@ def detect_turns(
                     x=np.interp(t_mid, steps["t"], steps["x"]),
                     s=np.interp(t_mid, steps["t"], s_steps),
                     remain=s_stop - np.interp(t_mid, steps["t"], s_steps),
+                    remain_start=s_stop - np.interp(t[ps], steps["t"], s_steps),
                     step_len=step_len,
                     y=np.interp(t_mid, steps["t"], steps["y"]),
                     dtheta_rad=dtheta,
@@ -462,8 +466,9 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
     raw = turns["x"].to_numpy() + 1j * turns["y"].to_numpy()
     sw = turns["s"].to_numpy()
     dirs = turns["direction"].to_numpy()
-    if "remain" in turns:
-        near_end = (turns["remain"] < cfg.seq_exclude_final_steps * turns["step_len"]).to_numpy()
+    if "remain_start" in turns:
+        limit = cfg.seq_exclude_final_steps * turns["step_len"]
+        near_end = (turns["remain_start"] < limit).to_numpy()
     else:
         near_end = np.zeros(len(turns), dtype=bool)
     assign = np.full(len(turns), "", dtype=object)
