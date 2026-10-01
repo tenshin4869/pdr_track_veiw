@@ -23,7 +23,7 @@ class TurnConfig:
     # Splitting a long turning run at the valleys of the heading rate: each valley (local extreme
     # of the rate in the turn direction) is one corner (e.g. route 8: three right corners round
     # the table detected as one -250 deg turn). See docs/notes/pipeline.md.
-    split_at_valleys: bool = False  # pending decision (2026-10-01); see scripts/03m
+    split_at_valleys: bool = True  # adopted 2026-10-01 (comparison: scripts/03m)
     valley_smooth_hz: float = 1.0  # weaker smoothing, so neighbouring corners give separate valleys
     valley_prominence_deg_s: float = 10.0  # a valley must stand out this much from its neighbours
 
@@ -47,20 +47,6 @@ class AnchorConfig:
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
     # minimum separation of corners to distinguish (decided 2026-10-01)
     split_min_dist_m: float = 1.0
-    # Sequential (context-based) extraction, see extract_anchors_sequential (decided 2026-10-01).
-    # Tolerance on the walked distance d from the previous anchor grows with d, because PDR
-    # distance error accumulates: tol = max(seq_tol_min_m, seq_tol_ratio * d). 15 % = spread of d
-    # measured on single-corner anchors (9-15 %). A window needs min_samples turns (density).
-    seq_tol_ratio: float = 0.15
-    seq_tol_min_m: float = 0.3
-    # only the first turn of each direction after the previous anchor is a candidate (condition 2:
-    # later turns are compared from the anchor they come after, once it exists)
-    seq_first_turn_only: bool = True
-    # turns that START within this many of the trajectory's own steps before the endpoint happen
-    # entirely in the last step: the seating motion (turning to face the table), not a corner of
-    # the route, so they are not anchor candidates. Judged at the start, not the middle, so that
-    # a large turn round the table right before the seat (e.g. to seat 7) is kept.
-    seq_exclude_final_steps: float = 1.0
 
 
 def detect_turns(
@@ -83,21 +69,11 @@ def detect_turns(
         "t_mid",
         "x",
         "y",
-        "s",
         "dtheta_rad",
         "direction",
         "part",
         "n_parts",
-        "remain",
-        "remain_start",
-        "step_len",
     ]
-    # walked distance along the (uncorrected) PDR path, from the start point
-    s_steps = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(steps["x"]), np.diff(steps["y"])))])
-    # distance left to the end of the window (the endpoint) and this trajectory's typical step
-    s_stop = float(np.interp(t_end, steps["t"], s_steps))
-    ds = np.diff(s_steps)
-    step_len = float(np.median(ds[ds > 0])) if (ds > 0).any() else np.nan
     t = signals["t"].to_numpy()
     fs = (len(t) - 1) / (t[-1] - t[0])
     b, a = butter(2, cfg.smooth_hz / (fs / 2))
@@ -133,10 +109,6 @@ def detect_turns(
                     t_end=t[pe - 1],
                     t_mid=t_mid,
                     x=np.interp(t_mid, steps["t"], steps["x"]),
-                    s=np.interp(t_mid, steps["t"], s_steps),
-                    remain=s_stop - np.interp(t_mid, steps["t"], s_steps),
-                    remain_start=s_stop - np.interp(t[ps], steps["t"], s_steps),
-                    step_len=step_len,
                     y=np.interp(t_mid, steps["t"], steps["y"]),
                     dtheta_rad=dtheta,
                     direction="L" if sign > 0 else "R",
@@ -438,195 +410,3 @@ def trajectory_pins(turns_of_traj: pd.DataFrame, anchors: pd.DataFrame):
     c = {a.anchor_id: complex(a.x, a.y) for a in anchors.itertuples()}
     g = turns_of_traj[turns_of_traj.anchor_id != ""].sort_values("t_mid")
     return [(r.t_mid, complex(r.x, r.y), c[r.anchor_id]) for r in g.itertuples()]
-
-
-# --- Sequential (context-based) extraction ----------------------------------------------------
-# An anchor is a place where, after the same previous anchor (or the entrance), turns
-#   (1) in the same direction,
-#   (2) at a similar walked distance d from that anchor (|d - d_c| <= max(tol_min, ratio * d_c)),
-#   (3) are dense: at least cfg.min_samples of them fall in that window.
-# Which turns are candidates: long turns split at rate valleys (TurnConfig), turns starting
-# within the last step before the endpoint are the seating motion and excluded, and only the
-# first turn of each direction after the previous anchor is a candidate.
-# Anchors are found from the entrance outwards; one pass, no iteration.
-
-ENTRANCE = "入口"
-
-
-def _distance_tolerance(d: np.ndarray, cfg: AnchorConfig) -> np.ndarray:
-    return np.maximum(cfg.seq_tol_min_m, cfg.seq_tol_ratio * np.abs(d))
-
-
-def density_profile(d: np.ndarray, cfg: AnchorConfig, step: float = 0.05):
-    """Grid of walked distances and, at each, the number of turns within the tolerance window."""
-    grid = np.arange(max(0.0, d.min() - 1.0), d.max() + 1.0 + step, step)
-    tol = _distance_tolerance(grid, cfg)
-    counts = np.array([(np.abs(d - c) <= w).sum() for c, w in zip(grid, tol, strict=True)])
-    return grid, counts
-
-
-def _first_peak(d: np.ndarray, cfg: AnchorConfig) -> tuple[float, np.ndarray] | None:
-    """Centre and member mask of the nearest corner along the walked distance, or None.
-
-    A density profile is built (number of turns in the tolerance window around each distance).
-    Each peak that rises at least ``min_samples`` above the valleys around it (prominence) is
-    one corner. A corner takes every turn of its hump: from the deepest valley before it to the
-    deepest valley after it, or out to where the density drops to zero. So the tails of a large
-    corner never become separate anchors.
-    """
-    if len(d) < cfg.min_samples:
-        return None
-    grid, counts = density_profile(d, cfg)
-    peaks, _ = find_peaks(np.concatenate([[0], counts, [0]]), prominence=cfg.min_samples)
-    peaks = peaks - 1  # undo the zero padding (lets peaks at the grid ends be found)
-    if len(peaks) == 0:
-        return None
-    p = peaks[0]
-    # left edge: where the density is zero before the peak
-    zero_left = np.flatnonzero(counts[:p] == 0)
-    lo = grid[zero_left[-1]] if len(zero_left) else -np.inf
-    # right edge: the deepest valley before the next peak, or where the density is zero
-    if len(peaks) > 1:
-        q = peaks[1]
-        hi = grid[p + int(np.argmin(counts[p : q + 1]))]
-    else:
-        zero_right = np.flatnonzero(counts[p:] == 0)
-        hi = grid[p + zero_right[0]] if len(zero_right) else np.inf
-    return float(grid[p]), (d > lo) & (d <= hi)
-
-
-def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
-    """Context-based anchor extraction: direction, distance from the previous anchor, density.
-
-    ``turns`` needs trial_id, t_mid, x, y, s (walked distance), direction; optionally
-    remain_start and step_len (for the seating-motion exclusion).
-    For each context (the entrance, then every new anchor), the first turn of each direction
-    after it is taken from every trajectory that passed it. Per direction, the nearest corner
-    (density peak along the walked distance, see _first_peak) is found; the nearer of the two
-    directions becomes an anchor and its trajectories continue from it as a new context.
-    Repeated until no peak is prominent enough. Anchor positions are the mean of positions
-    corrected with the anchors passed before (as in re-anchoring); position is not a condition.
-    Returns (anchors, turns with ax, ay, anchor_id, context, d, n_iter=1).
-    """
-    cfg = cfg or AnchorConfig()
-    turns = turns.sort_values(["trial_id", "t_mid"]).reset_index(drop=True)
-    tids = turns["trial_id"].to_numpy()
-    tm = turns["t_mid"].to_numpy()
-    raw = turns["x"].to_numpy() + 1j * turns["y"].to_numpy()
-    sw = turns["s"].to_numpy()
-    dirs = turns["direction"].to_numpy()
-    if "remain_start" in turns:
-        limit = cfg.seq_exclude_final_steps * turns["step_len"]
-        near_end = (turns["remain_start"] < limit).to_numpy()
-    else:
-        near_end = np.zeros(len(turns), dtype=bool)
-    assign = np.full(len(turns), "", dtype=object)
-    context = np.full(len(turns), "", dtype=object)
-    dist_from_ctx = np.full(len(turns), np.nan)
-    pins: dict[str, list] = {tid: [] for tid in np.unique(tids)}
-    found = []
-
-    def aligned(idx: np.ndarray) -> np.ndarray:
-        out = np.empty((len(idx), 2))
-        for k, i in enumerate(idx):
-            before = [p for p in pins[tids[i]] if p[0] < tm[i]]
-            xy = np.array([[raw[i].real, raw[i].imag]])
-            out[k] = align_points(np.array([tm[i]]), xy, before, cfg)[0]
-        return out
-
-    queue = [("O", {tid: (-np.inf, 0.0) for tid in pins})]
-    while queue:
-        ctx, active = queue.pop(0)
-        while len(active) >= cfg.min_samples:
-            cand = np.array(
-                [
-                    i
-                    for i in range(len(turns))
-                    if tids[i] in active
-                    and tm[i] > active[tids[i]][0]
-                    and not assign[i]
-                    and not near_end[i]
-                ],
-                dtype=int,
-            )
-            if cfg.seq_first_turn_only and len(cand):
-                first = pd.DataFrame(
-                    {"tid": tids[cand], "dir": dirs[cand], "t": tm[cand], "i": cand}
-                )
-                cand = first.sort_values("t").drop_duplicates(["tid", "dir"]).i.to_numpy()
-            if len(cand) == 0:
-                break
-            d = sw[cand] - np.array([active[tids[i]][1] for i in cand])
-            best = None
-            for direction in ("R", "L"):
-                sel = dirs[cand] == direction
-                peak = _first_peak(d[sel], cfg)
-                if peak is not None and (best is None or peak[0] < best[0]):
-                    best = (peak[0], cand[sel][peak[1]], d[sel][peak[1]], direction)
-            if best is None:
-                break
-            centre_d, m, dm, direction = best
-            pos = aligned(m)
-            aid = f"#{len(found)}"
-            centre = pos.mean(0)
-            found.append(
-                dict(
-                    tmp=aid,
-                    direction=direction,
-                    x=centre[0],
-                    y=centre[1],
-                    sd=float(np.sqrt(pos.var(0).sum())),
-                    n_trajectories=len(m),
-                    context=ctx,
-                    d_median=float(np.median(dm)),
-                    d_tolerance=float(_distance_tolerance(np.array([centre_d]), cfg)[0]),
-                )
-            )
-            assign[m], context[m], dist_from_ctx[m] = aid, ctx, dm
-            nxt = {}
-            for i in m:
-                pins[tids[i]].append((tm[i], raw[i], complex(*centre)))
-                nxt[tids[i]] = (tm[i], sw[i])
-                del active[tids[i]]
-            queue.append((aid, nxt))
-
-    cols = [
-        "tmp",
-        "direction",
-        "x",
-        "y",
-        "sd",
-        "n_trajectories",
-        "context",
-        "d_median",
-        "d_tolerance",
-    ]
-    anchors = pd.DataFrame(found, columns=cols)
-    anchors["r"] = np.hypot(anchors.x, anchors.y)
-    anchors = anchors.sort_values(["direction", "r"], ignore_index=True)
-    anchors["anchor_id"] = anchors.direction + (anchors.groupby("direction").cumcount() + 1).astype(
-        str
-    )
-    rename = dict(zip(anchors.tmp, anchors.anchor_id, strict=True)) | {"O": ENTRANCE, "": ""}
-    anchors["context"] = anchors.context.map(rename)
-    xy = aligned(np.arange(len(turns)))
-    out = turns.assign(
-        ax=xy[:, 0],
-        ay=xy[:, 1],
-        anchor_id=[rename[a] for a in assign],
-        context=[rename[c] for c in context],
-        d=dist_from_ctx,
-        n_iter=1,
-    )
-    cols = [
-        "anchor_id",
-        "direction",
-        "x",
-        "y",
-        "sd",
-        "n_trajectories",
-        "context",
-        "d_median",
-        "d_tolerance",
-    ]
-    return anchors[cols], out

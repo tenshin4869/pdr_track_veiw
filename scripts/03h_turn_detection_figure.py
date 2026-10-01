@@ -24,10 +24,9 @@ COL = {"L": "#0072B2", "R": "#D55E00"}
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--trial", default=None, help="trial_id (default: a route-7 trial of env 2)")
-    ap.add_argument("--valley-split", action="store_true", help="split long turns at rate valleys")
     args = ap.parse_args()
     configure_style()
-    cfg = TurnConfig(split_at_valleys=args.valley_split)
+    cfg = TurnConfig()
     cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), "route8")
     inv = cache["inventory"]
     tid = args.trial or sorted(inv.trial_id[(inv.environment == 2) & (inv.route == 7)])[10]

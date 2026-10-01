@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 MODE = "route8"
 OUT = ROOT / "outputs" / "03_anchors" / MODE / "onepass_vs_iterative"
-LABELS = {"raw": "補正なし", "A": "A:1回抽出→補正", "B": "B:反復(現行)"}
+LABELS = {"raw": "補正なし", "A": "1回だけ抽出→補正", "B": "反復(採用した方法)"}
 
 
 def new_in_b(a_a: pd.DataFrame, a_b: pd.DataFrame, tol: float = 0.6) -> set[str]:
@@ -61,7 +61,7 @@ def seat_rows(results, inv, env, seats, path) -> None:
                 target=seat,
             )
     fig.suptitle(
-        f"環境{env}・席ごとの軌跡(左:補正なし、中:A 1回抽出→補正、右:B 反復)", fontsize=16, y=0.997
+        f"環境{env}・席ごとの軌跡(左:補正なし、中:1回だけ抽出→補正、右:反復)", fontsize=16, y=0.997
     )
     fig.tight_layout()
     fig.savefig(path, dpi=60, bbox_inches="tight")
@@ -104,7 +104,7 @@ def main() -> None:
             a_a,
             "ax",
             "ay",
-            f"環境{env}・A:補正前の位置で1回抽出(アンカー{len(a_a)}個)",
+            f"環境{env}・1回だけ抽出(補正前の位置)(アンカー{len(a_a)}個)",
         )
         draw_turns(
             axes[1],
@@ -112,7 +112,8 @@ def main() -> None:
             a_b,
             "ax",
             "ay",
-            f"環境{env}・B:反復で抽出(アンカー{len(a_b)}個、うち A にないもの {len(found)}個)",
+            f"環境{env}・反復で抽出(アンカー{len(a_b)}個、"
+            f"うち1回だけでは見つからないもの {len(found)}個)",
         )
         for a in a_b[a_b.anchor_id.isin(found)].itertuples():
             axes[1].scatter(a.x, a.y, s=900, facecolors="none", edgecolors="red", lw=2.5, zorder=12)
