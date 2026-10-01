@@ -14,7 +14,7 @@ import pandas as pd
 
 from seatcount.io import build_inventory, load_recording
 from seatcount.layout import SEAT_COLORS, SEATS, configure_style, draw_layout
-from seatcount.pdr import PDRConfig, run_pdr
+from seatcount.pdr import PDRConfig, has_valid_start, run_pdr
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
@@ -95,6 +95,8 @@ def run_all(inv: pd.DataFrame, recs: dict, cfg: PDRConfig) -> tuple[pd.DataFrame
                 end_y=ey,
                 end_heading_deg=np.degrees(st.heading_rad.iloc[res.end_step_index + 1]),
                 mag_ok_ratio=walk.mag_ok.mean(),
+                pre_walk_rotation_deg=np.degrees(res.pre_walk_rotation_rad),
+                valid_start=has_valid_start(res, cfg),
                 # evaluation only
                 end_err_m=np.hypot(ex - sx, ey - sy),
                 dist_ratio=np.hypot(ex, ey) / np.hypot(sx, sy),
@@ -129,8 +131,16 @@ def main() -> None:
         out.mkdir(parents=True, exist_ok=True)
         summary.to_csv(out / "summary.csv", index=False, encoding="utf-8-sig")
         trajs.to_csv(out / "trajectories.csv", index=False)
+        print(f"{mode}: excluded (turned in place before walking): {(~summary.valid_start).sum()}")
         for env in (1, 2):
-            s = summary[summary.environment == env]
+            s_all = summary[summary.environment == env]
+            save_single(
+                trajs,
+                s_all[~s_all.valid_start],
+                f"環境{env}・{label}・除外した軌跡（歩き出す前にその場で30°超回転）",
+                out / f"env{env}_excluded.png",
+            )
+            s = s_all[s_all.valid_start]
             save_single(trajs, s, f"環境{env}・{label}・全軌跡", out / f"env{env}_all.png")
             for seat in SEATS:
                 save_single(
@@ -155,12 +165,14 @@ def main() -> None:
         fig, axes = plt.subplots(1, 2, figsize=(18, 7))
         for ax, (mode, label) in zip(axes, MODES.items(), strict=True):
             summary, trajs = results[mode]
-            draw_trajectories(ax, trajs, summary[summary.environment == env], f"環境{env}・{label}")
+            s = summary[(summary.environment == env) & summary.valid_start]
+            draw_trajectories(ax, trajs, s, f"環境{env}・{label}")
         axes[1].legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
         fig.savefig(OUT / f"compare_env{env}.png", dpi=110, bbox_inches="tight")
         plt.close(fig)
 
     rows = []
+    results = {m: (s[s.valid_start], t) for m, (s, t) in results.items()}
     for mode, (s, _) in results.items():
         rows.append(
             dict(

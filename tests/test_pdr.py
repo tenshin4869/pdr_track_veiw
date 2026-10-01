@@ -109,3 +109,17 @@ def test_fused_heading_corrects_gyro_drift():
         return abs(res.steps.heading_rad.iloc[res.end_step_index + 1] - np.pi / 2)
 
     assert end_err(fused) < 0.5 * end_err(gyro)
+
+
+def test_in_place_turn_before_walking_is_flagged():
+    from seatcount.pdr import has_valid_start
+
+    ok = run_pdr(_recording([(2, False, 0), (4, True, 0), (3, False, 0)]))
+    assert has_valid_start(ok)
+    # stand still, turn 90 deg left in place (no steps), stand, then walk
+    rec = _recording(
+        [(1, False, 0), (1, False, np.pi / 2), (1, False, 0), (4, True, 0), (3, False, 0)]
+    )
+    bad = run_pdr(rec)
+    assert np.degrees(bad.pre_walk_rotation_rad) == pytest.approx(90, abs=3)
+    assert not has_valid_start(bad)

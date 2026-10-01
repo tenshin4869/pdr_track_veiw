@@ -31,6 +31,10 @@ class PDRConfig:
     # walking starts at the first run of this many steps (gaps < stop_min_s)
     min_bout_steps: int = 3
     estimate_gyro_bias: bool = True
+    # Data quality: the start heading is assumed to be the walking direction. Recordings that
+    # turn more than this in place before walking violate it (subject not facing the entrance
+    # when recording started). Chosen from the 2026-09-17 distribution (91% within +-20 deg).
+    max_pre_walk_rotation_deg: float = 30.0
     # Heading: "gyro" = gyro only; "fused" = gyro + magnetometer complementary filter.
     heading_mode: str = "gyro"
     mag_tau_s: float = 2.0  # time constant pulling the gyro heading toward the magnetic heading
@@ -46,6 +50,7 @@ class PDRResult:
     walk_end_s: float
     stop_start_s: float  # start of the first clear stop (nan if none)
     gyro_bias: float  # rad/s
+    pre_walk_rotation_rad: float  # heading change from recording start to walking start
     # t, acc_v (filtered), yaw_rate, heading_rad, moving, heading_mag_rad, mag_ok
     signals: pd.DataFrame
 
@@ -144,7 +149,8 @@ def run_pdr(rec: dict[str, pd.DataFrame], cfg: PDRConfig | None = None) -> PDRRe
     bias = 0.0
     first_motion = int(np.argmax(moving))
     if cfg.estimate_gyro_bias and first_motion > fs * 0.5:
-        bias = float(np.mean(yaw_rate[:first_motion]))
+        # median, not mean: robust to a phone rotated in place while the accelerometer is quiet
+        bias = float(np.median(yaw_rate[:first_motion]))
     dt = np.diff(t, prepend=t[0])
     heading = cfg.initial_heading_rad + np.cumsum((yaw_rate - bias) * dt)
     heading_mag = np.full_like(t, np.nan)
@@ -200,5 +206,12 @@ def run_pdr(rec: dict[str, pd.DataFrame], cfg: PDRConfig | None = None) -> PDRRe
         walk_end_s=float(t[peaks[end_idx]]),
         stop_start_s=stop_start,
         gyro_bias=bias,
+        pre_walk_rotation_rad=float(np.interp(t[peaks[0]], t, heading) - cfg.initial_heading_rad),
         signals=signals,
     )
+
+
+def has_valid_start(res: PDRResult, cfg: PDRConfig | None = None) -> bool:
+    """False if the subject turned in place before walking (start heading assumption broken)."""
+    cfg = cfg or PDRConfig()
+    return abs(np.degrees(res.pre_walk_rotation_rad)) <= cfg.max_pre_walk_rotation_deg

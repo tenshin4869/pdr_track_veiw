@@ -12,20 +12,27 @@ import pandas as pd
 from seatcount.anchors import TurnConfig, align_points, detect_turns, trajectory_pins
 from seatcount.io import build_inventory, load_recording
 from seatcount.layout import SEATS
-from seatcount.pdr import PDRConfig, run_pdr
+from seatcount.pdr import PDRConfig, has_valid_start, run_pdr
+
+# Bump when PDR or the cached content changes, so stale caches are rebuilt automatically.
+CACHE_VERSION = 2  # 2: median gyro bias, start-validity exclusion
 
 
 def pdr_cache(data_dir: Path, cache_path: Path) -> dict:
     """Run PDR (confirmed Step 2 settings) on every recording once and cache what later steps need.
 
-    Returns {"inventory": DataFrame, "trials": {trial_id: dict(steps, signals, walk_start_s,
-    walk_end_s, end_step_index)}}; ``signals`` keeps only t and heading_rad.
+    Returns {"inventory": DataFrame of usable recordings, "excluded": DataFrame of recordings
+    dropped by ``has_valid_start`` (turned in place before walking), "trials": {trial_id:
+    dict(steps, signals, walk_start_s, walk_end_s, end_step_index, pre_walk_rotation_rad)}};
+    ``signals`` keeps only t and heading_rad.
     """
     if cache_path.exists():
         with cache_path.open("rb") as f:
-            return pickle.load(f)
+            cache = pickle.load(f)
+        if cache.get("version") == CACHE_VERSION:
+            return cache
     inv = build_inventory(data_dir)
-    trials = {}
+    trials, valid = {}, []
     for r in inv.itertuples():
         res = run_pdr(load_recording(r.path), PDRConfig())
         trials[r.trial_id] = dict(
@@ -34,8 +41,16 @@ def pdr_cache(data_dir: Path, cache_path: Path) -> dict:
             walk_start_s=res.walk_start_s,
             walk_end_s=res.walk_end_s,
             end_step_index=res.end_step_index,
+            pre_walk_rotation_rad=res.pre_walk_rotation_rad,
         )
-    cache = {"inventory": inv, "trials": trials}
+        valid.append(has_valid_start(res))
+    valid = pd.Series(valid, index=inv.index)
+    cache = {
+        "version": CACHE_VERSION,
+        "inventory": inv[valid].reset_index(drop=True),
+        "excluded": inv[~valid].reset_index(drop=True),
+        "trials": trials,
+    }
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     with cache_path.open("wb") as f:
         pickle.dump(cache, f)
