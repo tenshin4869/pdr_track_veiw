@@ -71,3 +71,9 @@ flowchart TD
     N --> O[Step 4 へ<br/>通過判定と系列化]
     N -.評価のみ.-> P[正解ラベルで評価<br/>ばらつき・席正解率・系列一致率]
 ```
+
+## 補足:DBSCAN の eps = 0.5 m の根拠
+当初は PDR 誤差とテーブル間隔からの仮置きで、実験(0.25〜0.5 m)とユーザー確認で 0.5 m に決めた。
+事後に標準的な決め方である k 距離グラフ(k = min_samples = 15)で確認すると、肘は 0.43〜0.57 m
+(環境 1 右折 0.55・左折 0.43、環境 2 右折 0.48・左折 0.57)で、0.5 m と整合した。
+図:`scripts/03j_eps_kdistance.py` → `outputs/03_anchors/route8/eps_kdistance.png`
