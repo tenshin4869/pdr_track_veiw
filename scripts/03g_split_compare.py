@@ -3,10 +3,11 @@
 States compared (route mode "route8", invalid starts excluded):
   raw = PDR as is (補正なし), off = re-anchoring without split, on = re-anchoring with split.
 Seat/route labels are used only for evaluation and plotting.
-Usage: uv run python scripts/03g_split_compare.py
-Outputs (git-ignored): outputs/03_anchors/route8/split_compare/
+Usage: uv run python scripts/03g_split_compare.py [--eps 0.5] [--min-samples 15]
+Outputs (git-ignored): outputs/03_anchors/route8/split_compare/eps<eps>_ms<min_samples>/
 """
 
+import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -28,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 MODE = "route8"
 EPS, MIN_SAMPLES = 0.5, 15  # broad DBSCAN grouping, so that merged corners can be split
-OUT = ROOT / "outputs" / "03_anchors" / MODE / "split_compare"
+OUT_BASE = ROOT / "outputs" / "03_anchors" / MODE / "split_compare"
+OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}"
 LABELS = {"raw": "補正なし", "off": "補正あり・分割なし", "on": "補正あり・分割あり"}
 
 
@@ -70,6 +72,13 @@ def seat_rows(results, inv, env, seats, path) -> None:
 
 
 def main() -> None:
+    global EPS, MIN_SAMPLES, OUT
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--eps", type=float, default=EPS)
+    ap.add_argument("--min-samples", type=int, default=MIN_SAMPLES)
+    args = ap.parse_args()
+    EPS, MIN_SAMPLES = args.eps, args.min_samples
+    OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}"
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
     cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), MODE)
