@@ -23,10 +23,16 @@ class TurnConfig:
 
 @dataclass(frozen=True)
 class AnchorConfig:
-    # Tentative values (draft §6.3 【要確認】: clustering method and minimum trajectories).
+    # Tentative values (draft §6.3 【要確認】), chosen from the stable region of the sweep
+    # in outputs/03_anchors/sweep (2026-10-01); see docs/notes/reanchoring.md.
     eps_m: float = 0.5  # DBSCAN neighbourhood radius
-    min_samples: int = 10  # DBSCAN core-point threshold
+    min_samples: int = 15  # DBSCAN core-point threshold
     min_trajectories: int = 20  # a cluster becomes an anchor if this many trajectories turn there
+    # Re-anchoring (extension of draft §6.3; see docs/notes/reanchoring.md).
+    transform: str = "similarity"  # "translation" or "similarity" (rotation + scale + shift)
+    max_iter: int = 10
+    scale_range: tuple[float, float] = (0.9, 1.1)  # clamp of per-segment scale
+    max_rot_deg: float = 20.0  # clamp of per-segment rotation
 
 
 def detect_turns(
@@ -130,3 +136,133 @@ def extract_anchors(
         labels[a.members] = a.anchor_id
     anchors = anchors[["anchor_id", "direction", "x", "y", "n_turns", "n_trajectories"]]
     return anchors, labels
+
+
+# --- Re-anchoring: iterative anchor extraction with anchor-based alignment ---------------
+# Each trajectory is corrected piecewise: between consecutive "pins" (the start point and the
+# turns assigned to anchors) a similarity transform maps the raw pin positions onto the anchor
+# centres. A turn's aligned position uses only the pins BEFORE it, so an assignment never
+# pulls its own turn onto the anchor (no self-reinforcement).
+
+
+def _segment_factor(
+    raw0: complex, raw1: complex, tgt0: complex, tgt1: complex, cfg: AnchorConfig
+) -> complex:
+    """Complex factor a (rotation + scale) mapping raw0->raw1 onto tgt0->tgt1, clamped."""
+    if cfg.transform == "translation" or abs(raw1 - raw0) < 1e-6:
+        return 1.0 + 0j
+    if cfg.transform != "similarity":
+        raise ValueError(f"unknown transform: {cfg.transform}")
+    a = (tgt1 - tgt0) / (raw1 - raw0)
+    scale = float(np.clip(abs(a), *cfg.scale_range))
+    rot = float(np.clip(np.angle(a), -np.radians(cfg.max_rot_deg), np.radians(cfg.max_rot_deg)))
+    return scale * np.exp(1j * rot)
+
+
+def align_points(
+    t: np.ndarray, xy: np.ndarray, pins: list[tuple[float, complex, complex]], cfg: AnchorConfig
+) -> np.ndarray:
+    """Map raw points (time ``t``, positions ``xy``) with piecewise similarity transforms.
+
+    ``pins``: time-sorted (t_k, raw_k, target_k) as complex numbers, excluding the start point
+    (origin -> origin is added here). A point at time t uses the segment of the last pin
+    with t_k <= t; after the last pin the last segment's rotation/scale is continued.
+    """
+    p = [(-np.inf, 0j, 0j), *pins]
+    factors = [
+        _segment_factor(p[k][1], p[k + 1][1], p[k][2], p[k + 1][2], cfg) for k in range(len(p) - 1)
+    ]
+    z = xy[:, 0] + 1j * xy[:, 1]
+    k = np.searchsorted([q[0] for q in p], t, side="right") - 1
+    out = np.empty_like(z)
+    for i, ki in enumerate(k):
+        a = factors[ki] if ki < len(factors) else (factors[-1] if factors else 1.0)
+        out[i] = p[ki][2] + (z[i] - p[ki][1]) * a
+    return np.column_stack([out.real, out.imag])
+
+
+def _prefix_aligned(
+    turns: pd.DataFrame, assign: np.ndarray, centers: dict[str, complex], cfg: AnchorConfig
+) -> np.ndarray:
+    """Aligned position of every turn, using only the anchor pins earlier in its trajectory."""
+    out = np.empty((len(turns), 2))
+    for _, g in turns.groupby("trial_id", sort=False):
+        pins: list[tuple[float, complex, complex]] = []
+        for i in g.sort_values("t_mid").index:
+            r = turns.loc[i]
+            out[i] = align_points(np.array([r.t_mid]), np.array([[r.x, r.y]]), pins, cfg)[0]
+            if assign[i]:
+                pins.append((r.t_mid, complex(r.x, r.y), centers[assign[i]]))
+    return out
+
+
+def _cluster(turns: pd.DataFrame, xy: np.ndarray, cfg: AnchorConfig):
+    """DBSCAN per direction on ``xy``; one turn per trajectory per anchor (closest to centre)."""
+    labels = np.full(len(turns), "", dtype=object)
+    found = []
+    for direction in ("R", "L"):
+        idx = np.flatnonzero(turns["direction"].to_numpy() == direction)
+        if len(idx) < cfg.min_samples:
+            continue
+        cl = DBSCAN(eps=cfg.eps_m, min_samples=cfg.min_samples).fit_predict(xy[idx])
+        for c in set(cl) - {-1}:
+            members = idx[cl == c]
+            centre = xy[members].mean(0)
+            d = np.hypot(*(xy[members] - centre).T)
+            keep = (
+                pd.DataFrame({"tid": turns["trial_id"].to_numpy()[members], "d": d})
+                .sort_values("d")
+                .drop_duplicates("tid")
+                .index
+            )
+            members = members[np.sort(keep)]
+            if len(members) < cfg.min_trajectories:
+                continue
+            found.append(dict(direction=direction, members=members))
+    for f in found:
+        f["x"], f["y"] = xy[f["members"]].mean(0)
+        f["sd"] = float(np.sqrt(xy[f["members"]].var(0).sum()))
+    anchors = pd.DataFrame(found, columns=["direction", "members", "x", "y", "sd"])
+    anchors["r"] = np.hypot(anchors.x, anchors.y)
+    anchors = anchors.sort_values(["direction", "r"], ignore_index=True)
+    anchors["anchor_id"] = anchors.direction + (anchors.groupby("direction").cumcount() + 1).astype(
+        str
+    )
+    for a in anchors.itertuples():
+        labels[a.members] = a.anchor_id
+    anchors["n_trajectories"] = anchors.members.map(len)
+    return anchors[["anchor_id", "direction", "x", "y", "sd", "n_trajectories"]], labels
+
+
+def extract_anchors_reanchored(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
+    """Iterative anchor extraction with anchor-based alignment (re-anchoring).
+
+    ``turns`` needs trial_id, t_mid, x, y, direction. Iterates: align every turn with the
+    pins before it -> cluster aligned positions -> new anchors/pins, until the assignment
+    stops changing or ``cfg.max_iter`` is reached.
+    Returns (anchors, turns with columns ax, ay, anchor_id, n_iter).
+    """
+    cfg = cfg or AnchorConfig()
+    turns = turns.reset_index(drop=True)
+    assign = np.full(len(turns), "", dtype=object)
+    centers: dict[str, complex] = {}
+    prev = None
+    n_iter = 0
+    for _ in range(cfg.max_iter):
+        n_iter += 1
+        xy = _prefix_aligned(turns, assign, centers, cfg)
+        anchors, assign = _cluster(turns, xy, cfg)
+        centers = {a.anchor_id: complex(a.x, a.y) for a in anchors.itertuples()}
+        partition = {frozenset(np.flatnonzero(assign == a)) for a in centers}
+        if partition == prev:
+            break
+        prev = partition
+    out = turns.assign(ax=xy[:, 0], ay=xy[:, 1], anchor_id=assign, n_iter=n_iter)
+    return anchors, out
+
+
+def trajectory_pins(turns_of_traj: pd.DataFrame, anchors: pd.DataFrame):
+    """Pins (t, raw, anchor centre) of one trajectory's anchored turns, for ``align_points``."""
+    c = {a.anchor_id: complex(a.x, a.y) for a in anchors.itertuples()}
+    g = turns_of_traj[turns_of_traj.anchor_id != ""].sort_values("t_mid")
+    return [(r.t_mid, complex(r.x, r.y), c[r.anchor_id]) for r in g.itertuples()]

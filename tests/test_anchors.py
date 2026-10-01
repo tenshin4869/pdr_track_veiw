@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from seatcount.anchors import AnchorConfig, detect_turns, extract_anchors
 
@@ -56,3 +57,56 @@ def test_extract_anchors_per_direction_and_min_trajectories():
     l1 = anchors.set_index("anchor_id").loc["L1"]
     assert abs(l1.x - 1) < 0.1 and abs(l1.y) < 0.1
     assert (labels[turns.x.to_numpy() == 5.0] == "").all()
+
+
+def test_align_points_translation_and_similarity():
+    from seatcount.anchors import align_points
+
+    pins = [(1.0, complex(2, 0), complex(2, 1))]  # raw (2,0) should be at (2,1)
+    xy = np.array([[1.0, 0.0], [3.0, 0.0]])
+    t = np.array([0.5, 1.5])
+    tr = align_points(t, xy, pins, AnchorConfig(transform="translation"))
+    assert np.allclose(tr, [[1.0, 0.0], [3.0, 1.0]])  # before pin: origin segment; after: shifted
+    sim = align_points(
+        t, xy, pins, AnchorConfig(transform="similarity", max_rot_deg=90, scale_range=(0.5, 2.0))
+    )
+    # first segment maps (0,0)->(2,0) onto (0,0)->(2,1): point (1,0) -> (1, 0.5)
+    assert np.allclose(sim[0], [1.0, 0.5])
+    # after the pin the same rotation/scale continues from (2,1)
+    assert np.allclose(sim[1], [3.0, 1.5])
+
+
+def _distorted_turns(n=60, seed=0):
+    """Trajectories through true turns L(1,0), R(1,2), L(3,2) with per-trajectory similarity
+    distortion (scale 0.8-1.25, rotation +-12 deg), so later turns drift apart."""
+    rng = np.random.default_rng(seed)
+    true = [("L", 1 + 0j), ("R", 1 + 2j), ("L", 3 + 2j)]
+    rows = []
+    for i in range(n):
+        a = rng.uniform(0.8, 1.25) * np.exp(1j * np.radians(rng.uniform(-12, 12)))
+        for k, (d, p) in enumerate(true):
+            z = p * a + complex(*rng.normal(0, 0.05, 2))
+            rows.append(dict(trial_id=i, t_mid=float(k + 1), x=z.real, y=z.imag, direction=d))
+    return pd.DataFrame(rows)
+
+
+def test_reanchoring_recovers_drifted_anchor():
+    from seatcount.anchors import extract_anchors_reanchored
+
+    turns = _distorted_turns()
+    cfg = AnchorConfig(eps_m=0.15, min_samples=5, min_trajectories=30)
+    single, _ = extract_anchors(turns, cfg)
+    assert len(single) < 3  # the far turn is too scattered for one pass
+    anchors, out = extract_anchors_reanchored(turns, cfg)
+    assert sorted(anchors.anchor_id) == ["L1", "L2", "R1"]
+    l2 = anchors.set_index("anchor_id").loc["L2"]
+    assert abs(l2.x - 3) < 0.3 and abs(l2.y - 2) < 0.3
+    assert (out.anchor_id != "").mean() > 0.9
+
+
+def test_loo_centroid_accuracy():
+    from seatcount.experiment import loo_centroid_accuracy
+
+    xy = np.array([[0, 0], [0, 0.1], [0, -0.1], [5, 0], [5, 0.1], [5, -0.1], [0.2, 0]])
+    y = np.array([1, 1, 1, 2, 2, 2, 2])  # last point labelled 2 but lies in cluster 1
+    assert loo_centroid_accuracy(xy, y) == pytest.approx(6 / 7)
