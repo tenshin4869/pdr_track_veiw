@@ -54,6 +54,19 @@ def save_single(trajs, summary, title, path: Path, target=None) -> None:
     plt.close(fig)
 
 
+def save_seat_grid(trajs, summary, title, path: Path) -> None:
+    """3x3 panels: seats 1-7, seat 8 via route 8, seat 8 via route 9 (alternate)."""
+    panels = [(f"席{s}", summary.route == s, s) for s in range(1, 8)]
+    panels += [(f"席8（ルート{r}）", summary.route == r, 8) for r in (8, 9)]
+    fig, axes = plt.subplots(3, 3, figsize=(21, 15))
+    for ax, (name, mask, seat) in zip(axes.flat, panels, strict=True):
+        draw_trajectories(ax, trajs, summary[mask], name, target=seat)
+    fig.suptitle(f"{title}・席別軌跡", fontsize=16, y=0.995)
+    fig.tight_layout()
+    fig.savefig(path, dpi=100, bbox_inches="tight")
+    plt.close(fig)
+
+
 def run_all(inv: pd.DataFrame, recs: dict, cfg: PDRConfig) -> tuple[pd.DataFrame, pd.DataFrame]:
     rows, trajs = [], []
     for r in inv.itertuples():
@@ -127,6 +140,15 @@ def main() -> None:
                     out / "by_seat" / f"env{env}_seat{seat}.png",
                     target=seat,
                 )
+            for route in (8, 9):  # seat 8 split by route (9 = alternate route)
+                save_single(
+                    trajs,
+                    s[s.route == route],
+                    f"環境{env}・{label}・席8（ルート{route}）",
+                    out / "by_seat" / f"env{env}_seat8_route{route}.png",
+                    target=8,
+                )
+            save_seat_grid(trajs, s, f"環境{env}・{label}", out / f"env{env}_by_seat_grid.png")
 
     # Side-by-side comparison per environment.
     for env in (1, 2):
