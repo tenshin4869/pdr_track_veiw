@@ -64,3 +64,48 @@ def test_isolated_start_bump_is_not_taken_as_walking_start():
     res = run_pdr(rec)
     assert res.walk_start_s > 2.9
     assert res.endpoint[0] > 2  # not stuck at the origin
+
+
+def _add_mag(rec, heading):
+    """Earth field (north = world +y, 30 uT horizontal, 35 uT down) seen by a screen-up phone."""
+    psi = -heading  # world -> device rotation about the vertical axis
+    bx, by = 0.0, 30.0
+    rec["mag"] = pd.DataFrame(
+        {
+            "t": rec["gyro"]["t"],
+            "x": bx * np.cos(psi) - by * np.sin(psi),
+            "y": bx * np.sin(psi) + by * np.cos(psi),
+            "z": np.full(len(heading), -35.0),
+        }
+    )
+    return rec
+
+
+def test_magnetic_heading_follows_left_turn():
+    from seatcount.pdr import magnetic_heading
+
+    theta = np.linspace(0, np.pi / 2, 50)
+    rec = _add_mag(_recording([(0.5, False, 0)]), theta)
+    m = rec["mag"][["x", "y", "z"]].to_numpy()[:50]
+    up = np.tile([0.0, 0.0, 1.0], (50, 1))
+    psi = np.unwrap(magnetic_heading(m, up))
+    assert psi[-1] - psi[0] == pytest.approx(np.pi / 2, abs=1e-6)
+
+
+def test_fused_heading_corrects_gyro_drift():
+    from seatcount.pdr import PDRConfig
+
+    rec = _recording(
+        [(2, False, 0), (2, True, 0), (1, True, np.pi / 2), (4, True, 0), (3, False, 0)]
+    )
+    true_heading = np.cumsum(rec["gyro"]["z"].to_numpy() / FS)
+    rec = _add_mag(rec, true_heading)
+    walking = rec["acc"]["z"].to_numpy() != G
+    rec["gyro"]["z"] += np.where(np.cumsum(walking) > 0, 0.05, 0.0)  # drift starting with walk
+    gyro = run_pdr(rec, PDRConfig(heading_mode="gyro"))
+    fused = run_pdr(rec, PDRConfig(heading_mode="fused"))
+
+    def end_err(res):
+        return abs(res.steps.heading_rad.iloc[res.end_step_index + 1] - np.pi / 2)
+
+    assert end_err(fused) < 0.5 * end_err(gyro)

@@ -1,8 +1,9 @@
 """Step 2: PDR trajectories and endpoints for all recordings (draft §6.2).
 
+Runs two heading modes: "gyro" (gyro only) and "fused" (gyro + magnetometer).
 Ground truth (seat positions) is used only for evaluation and plotting.
 Usage: uv run python scripts/02_pdr.py
-Outputs (git-ignored): outputs/02_pdr/
+Outputs (git-ignored): outputs/02_pdr/{gyro,fused}/, outputs/02_pdr/compare_env*.png
 """
 
 from pathlib import Path
@@ -18,12 +19,12 @@ from seatcount.pdr import PDRConfig, run_pdr
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 OUT = ROOT / "outputs" / "02_pdr"
+MODES = {"gyro": "ジャイロのみ", "fused": "ジャイロ＋地磁気"}
 
 
-def plot_trajectories(
-    trajs: pd.DataFrame, summary: pd.DataFrame, title: str, path: Path, target: int | None = None
+def draw_trajectories(
+    ax, trajs: pd.DataFrame, summary: pd.DataFrame, title: str, target: int | None = None
 ) -> None:
-    fig, ax = plt.subplots(figsize=(10, 7))
     for r in summary.itertuples():
         t = trajs[trajs.trial_id == r.trial_id]
         t = t[t.step <= r.end_step_index + 1]  # draw up to the endpoint
@@ -42,23 +43,26 @@ def plot_trajectories(
     ax.set_xlim(-1.5, 8.5)
     ax.set_ylim(-2.5, 5.5)
     ax.set_title(f"{title}（n={len(summary)}）")
+
+
+def save_single(trajs, summary, title, path: Path, target=None) -> None:
+    fig, ax = plt.subplots(figsize=(10, 7))
+    draw_trajectories(ax, trajs, summary, title, target)
     ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(path, dpi=130, bbox_inches="tight")
     plt.close(fig)
 
 
-def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    cfg = PDRConfig()
-    inv = build_inventory(DATA)
+def run_all(inv: pd.DataFrame, recs: dict, cfg: PDRConfig) -> tuple[pd.DataFrame, pd.DataFrame]:
     rows, trajs = [], []
     for r in inv.itertuples():
-        res = run_pdr(load_recording(r.path), cfg)
+        res = run_pdr(recs[r.trial_id], cfg)
         st = res.steps.assign(trial_id=r.trial_id, step=np.arange(len(res.steps)))
         trajs.append(st)
         sx, sy = SEATS[r.seat]
         ex, ey = res.endpoint
+        walk = res.signals[(res.signals.t >= res.walk_start_s) & (res.signals.t <= res.walk_end_s)]
         rows.append(
             dict(
                 trial_id=r.trial_id,
@@ -77,43 +81,81 @@ def main() -> None:
                 end_x=ex,
                 end_y=ey,
                 end_heading_deg=np.degrees(st.heading_rad.iloc[res.end_step_index + 1]),
+                mag_ok_ratio=walk.mag_ok.mean(),
                 # evaluation only
                 end_err_m=np.hypot(ex - sx, ey - sy),
                 dist_ratio=np.hypot(ex, ey) / np.hypot(sx, sy),
             )
         )
-    summary = pd.DataFrame(rows)
-    trajs = pd.concat(trajs, ignore_index=True)
-    summary.to_csv(OUT / "summary.csv", index=False, encoding="utf-8-sig")
-    trajs.to_csv(OUT / "trajectories.csv", index=False)
+    return pd.DataFrame(rows), pd.concat(trajs, ignore_index=True)
 
-    print(
-        f"recordings: {len(summary)}  no clear stop: {(~summary.clear_stop).sum()}  "
-        f"steps after endpoint: {(summary.steps_after_end > 0).sum()}"
-    )
-    print(
-        "endpoint error [m] by seat (median):",
-        summary.groupby("seat").end_err_m.median().round(2).to_dict(),
-    )
-    print(
-        "distance ratio (median) by subject:",
-        summary.groupby("subject").dist_ratio.median().round(2).to_dict(),
-    )
 
+def spread(summary: pd.DataFrame) -> pd.Series:
+    """Median distance of endpoints to their (subject-free) seat centroid, per seat.
+
+    Independent of the global step-length scale bias, so it isolates heading consistency.
+    """
+
+    def f(g):
+        c = g[["end_x", "end_y"]].median()
+        return np.hypot(g.end_x - c.end_x, g.end_y - c.end_y).median()
+
+    return summary.groupby(["environment", "seat"])[["end_x", "end_y"]].apply(f)
+
+
+def main() -> None:
+    OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
+    inv = build_inventory(DATA)
+    recs = {r.trial_id: load_recording(r.path) for r in inv.itertuples()}
+    results = {}
+    for mode, label in MODES.items():
+        summary, trajs = run_all(inv, recs, PDRConfig(heading_mode=mode))
+        results[mode] = (summary, trajs)
+        out = OUT / mode
+        out.mkdir(parents=True, exist_ok=True)
+        summary.to_csv(out / "summary.csv", index=False, encoding="utf-8-sig")
+        trajs.to_csv(out / "trajectories.csv", index=False)
+        for env in (1, 2):
+            s = summary[summary.environment == env]
+            save_single(trajs, s, f"環境{env}・{label}・全軌跡", out / f"env{env}_all.png")
+            for seat in SEATS:
+                save_single(
+                    trajs,
+                    s[s.seat == seat],
+                    f"環境{env}・{label}・席{seat}",
+                    out / "by_seat" / f"env{env}_seat{seat}.png",
+                    target=seat,
+                )
+
+    # Side-by-side comparison per environment.
     for env in (1, 2):
-        s = summary[summary.environment == env]
-        plot_trajectories(
-            trajs, s, f"環境{env}・全軌跡（正解席で色分け）", OUT / f"env{env}_all.png"
-        )
-        for seat in SEATS:
-            plot_trajectories(
-                trajs,
-                s[s.seat == seat],
-                f"環境{env}・席{seat}",
-                OUT / "by_seat" / f"env{env}_seat{seat}.png",
-                target=seat,
+        fig, axes = plt.subplots(1, 2, figsize=(18, 7))
+        for ax, (mode, label) in zip(axes, MODES.items(), strict=True):
+            summary, trajs = results[mode]
+            draw_trajectories(ax, trajs, summary[summary.environment == env], f"環境{env}・{label}")
+        axes[1].legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
+        fig.savefig(OUT / f"compare_env{env}.png", dpi=110, bbox_inches="tight")
+        plt.close(fig)
+
+    rows = []
+    for mode, (s, _) in results.items():
+        rows.append(
+            dict(
+                mode=mode,
+                end_err_median=s.end_err_m.median(),
+                end_err_p90=s.end_err_m.quantile(0.9),
+                dist_ratio_median=s.dist_ratio.median(),
+                endpoint_spread_median=spread(s).median(),
+                mag_ok_ratio=s.mag_ok_ratio.mean() if mode == "fused" else np.nan,
             )
+        )
+    comp = pd.DataFrame(rows).set_index("mode").round(3)
+    comp.to_csv(OUT / "compare_metrics.csv", encoding="utf-8-sig")
+    print(comp.to_string())
+    per_seat = pd.concat({m: spread(s) for m, (s, _) in results.items()}, axis=1).round(2)
+    per_seat.to_csv(OUT / "compare_spread_by_seat.csv", encoding="utf-8-sig")
+    print("endpoint spread [m] by env/seat:\n" + per_seat.unstack(0).to_string())
 
 
 if __name__ == "__main__":
