@@ -12,15 +12,23 @@ import numpy as np
 import pandas as pd
 
 from seatcount.anchors import AnchorConfig, TurnConfig, _cluster, extract_anchors_reanchored
-from seatcount.experiment import aligned_trajectories, all_turns, evaluate, pdr_cache
+from seatcount.experiment import (
+    aligned_trajectories,
+    all_turns,
+    cache_for_mode,
+    evaluate,
+    pdr_cache,
+)
 from seatcount.layout import configure_style
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
-OUT = ROOT / "outputs" / "03_anchors" / "sweep"
+MODE = "route8"  # routes 8 and 9 are never analysed together
+OUT = ROOT / "outputs" / "03_anchors" / MODE / "sweep"
 # Wide clamps = the first prototype of plan A; "similarity_tight" uses the AnchorConfig defaults.
-BASE = AnchorConfig(eps_m=0.35, scale_range=(0.7, 1.4), max_rot_deg=45.0)
-CHOSEN = AnchorConfig()  # setting adopted from the grid (stable region)
+# This sweep studies the correction without splitting (split was added later).
+BASE = AnchorConfig(eps_m=0.35, scale_range=(0.7, 1.4), max_rot_deg=45.0, split=False)
+CHOSEN = AnchorConfig(split=False)  # final eps/min_samples, without splitting
 TIGHT = {"scale_range": AnchorConfig().scale_range, "max_rot_deg": AnchorConfig().max_rot_deg}
 METRICS = {
     "end_spread_aligned": "同一席の終点のばらつき [m]（小さいほど良い）",
@@ -104,7 +112,7 @@ def heatmaps(df: pd.DataFrame) -> None:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
-    cache = pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl")
+    cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), MODE)
     turns = all_turns(cache, TurnConfig())
     rows = []
     # 1) clustering grid x alignment mode

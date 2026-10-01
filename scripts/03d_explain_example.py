@@ -18,14 +18,15 @@ from seatcount.anchors import (
     extract_anchors_reanchored,
     trajectory_pins,
 )
-from seatcount.experiment import all_turns, pdr_cache
+from seatcount.experiment import all_turns, cache_for_mode, pdr_cache
 from seatcount.layout import configure_style, draw_layout
 from seatcount.plots import DIR_COLORS
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
-OUT = ROOT / "outputs" / "03_anchors" / "explain"
-CFG = AnchorConfig(eps_m=0.35, min_samples=20)  # recommended setting (tight clamps = defaults)
+MODE = "route8"  # routes 8 and 9 are never analysed together
+OUT = ROOT / "outputs" / "03_anchors" / MODE / "explain"
+CFG = AnchorConfig()  # final setting
 ENV, ROUTE = 2, 7
 SEG_COLORS = ["#7a7a7a", "#0072B2", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]
 
@@ -33,7 +34,7 @@ SEG_COLORS = ["#7a7a7a", "#0072B2", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
-    cache = pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl")
+    cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), MODE)
     turns = all_turns(cache, TurnConfig())
     anchors, t = extract_anchors_reanchored(
         turns[turns.environment == ENV].reset_index(drop=True), CFG

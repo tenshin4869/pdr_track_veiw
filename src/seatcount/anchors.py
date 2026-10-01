@@ -24,8 +24,8 @@ class TurnConfig:
 
 @dataclass(frozen=True)
 class AnchorConfig:
-    # Tentative values (draft §6.3 【要確認】), chosen from the stable region of the sweep
-    # in outputs/03_anchors/sweep (2026-10-01); see docs/notes/reanchoring.md.
+    # Decided with the user on 2026-10-01 (route8 data): eps 0.5 / min_samples 15 + split.
+    # See docs/notes/reanchoring.md and docs/notes/anchor_split.md.
     eps_m: float = 0.5  # DBSCAN neighbourhood radius
     min_samples: int = 15  # DBSCAN core-point threshold
     min_trajectories: int = 20  # a cluster becomes an anchor if this many trajectories turn there
@@ -35,7 +35,7 @@ class AnchorConfig:
     scale_range: tuple[float, float] = (0.9, 1.1)  # clamp of per-segment scale
     max_rot_deg: float = 20.0  # clamp of per-segment rotation
     # Splitting a DBSCAN cluster that contains several real corners (see split_cluster).
-    split: bool = False
+    split: bool = True
     # Thresholds validated by simulation (docs/notes/anchor_split.md): 0 % false splits on
     # one-peaked clusters (normal and heavy-tailed), 100 % detection at 2.4 m separation.
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence

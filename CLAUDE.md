@@ -17,6 +17,10 @@ Python 3.12 / uv / numpy・scipy・pandas・scikit-learn・matplotlib / pytest /
 - `data/20260917_実験データ/` — phyphox の zip(git 管理外。参加者の情報を含むため絶対にコミットしない)。
   読み込みは `seatcount.io` 経由で行う(フォルダ規則・被験者 009 の除外・006 の環境判定・ルート9=席8の別ルート
   はそこに実装済み)。`Location.csv`(GPS)は読まない
+- **ルート8とルート9(どちらも席8)を同時に解析しない**。解析は必ず `seatcount.experiment.cache_for_mode` で
+  `route8`(基本)/`route9`/`half` のどれかに限定する。可視化で並べて見せるのは可
+- 歩き出し前にその場で30°超回転した録音は除外する(`pdr.has_valid_start`。`pdr_cache` が適用済み)
+- 処理フロー全体: `docs/notes/pipeline.md`
 - `outputs/` — 図・実験結果(git 管理外)
 - `tasks/todo.md` — ロードマップと進捗 / `tasks/lessons.md` — 過去の指摘から得たルール
 

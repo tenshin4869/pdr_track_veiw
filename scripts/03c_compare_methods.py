@@ -12,13 +12,20 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from seatcount.anchors import AnchorConfig, TurnConfig, _cluster, extract_anchors_reanchored
-from seatcount.experiment import aligned_trajectories, all_turns, evaluate, pdr_cache
+from seatcount.experiment import (
+    aligned_trajectories,
+    all_turns,
+    cache_for_mode,
+    evaluate,
+    pdr_cache,
+)
 from seatcount.layout import SEAT_COLORS, SEATS, configure_style
 from seatcount.plots import draw_trajs
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
-OUT = ROOT / "outputs" / "03_anchors" / "compare"
+MODE = "route8"  # routes 8 and 9 are never analysed together
+OUT = ROOT / "outputs" / "03_anchors" / MODE / "compare"
 METHODS = {
     "none": ("補正なし（草稿どおり）", {}),
     "translation": ("平行移動のみ", {"transform": "translation"}),
@@ -29,7 +36,8 @@ PARAMS = {"p035_20": (0.35, 20), "p050_15": (0.5, 15)}
 
 
 def run(cache, turns_all, env, method, eps, ms):
-    cfg = replace(AnchorConfig(eps_m=eps, min_samples=ms), **METHODS[method][1])
+    # comparison of correction methods without splitting (split was added later)
+    cfg = replace(AnchorConfig(eps_m=eps, min_samples=ms, split=False), **METHODS[method][1])
     inv = cache["inventory"][cache["inventory"].environment == env]
     t = turns_all[turns_all.environment == env].reset_index(drop=True)
     if method == "none":
@@ -63,7 +71,7 @@ def seat_grid(trajs, inv, anchors, title, path) -> None:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
-    cache = pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl")
+    cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), MODE)
     turns_all = all_turns(cache, TurnConfig())
     rows = []
     for pkey, (eps, ms) in PARAMS.items():
