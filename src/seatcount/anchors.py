@@ -39,7 +39,9 @@ class AnchorConfig:
     # Thresholds validated by simulation (docs/notes/anchor_split.md): 0 % false splits on
     # one-peaked clusters (normal and heavy-tailed), 100 % detection at 2.4 m separation.
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
-    split_min_dist_m: float = 0.6  # centres closer than ~2x a single corner's spread: keep one
+    split_min_dist_m: float = (
+        1.0  # minimum separation of corners to distinguish (decided 2026-10-01)
+    )
 
 
 def detect_turns(

@@ -28,7 +28,7 @@ from seatcount.plots import draw_trajs, draw_turns
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 MODE = "route8"
-SPLIT_DIST = 0.6
+SPLIT_DIST = 1.0
 EPS, MIN_SAMPLES = 0.5, 15  # broad DBSCAN grouping, so that merged corners can be split
 OUT_BASE = ROOT / "outputs" / "03_anchors" / MODE / "split_compare"
 OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}"
@@ -80,7 +80,7 @@ def main() -> None:
     ap.add_argument("--split-dist", type=float, default=SPLIT_DIST)
     args = ap.parse_args()
     EPS, MIN_SAMPLES, SPLIT_DIST = args.eps, args.min_samples, args.split_dist
-    tag = "" if SPLIT_DIST == 0.6 else f"_dist{SPLIT_DIST}"
+    tag = f"_dist{SPLIT_DIST}"
     OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}{tag}"
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
