@@ -3,7 +3,7 @@
 States compared (route mode "route8", invalid starts excluded):
   raw = PDR as is (補正なし), off = re-anchoring without split, on = re-anchoring with split.
 Seat/route labels are used only for evaluation and plotting.
-Usage: uv run python scripts/03g_split_compare.py [--eps 0.5] [--min-samples 15]
+Usage: uv run python scripts/03g_split_compare.py [--eps 0.5] [--min-samples 15] [--split-dist 0.6]
 Outputs (git-ignored): outputs/03_anchors/route8/split_compare/eps<eps>_ms<min_samples>/
 """
 
@@ -28,6 +28,7 @@ from seatcount.plots import draw_trajs, draw_turns
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 MODE = "route8"
+SPLIT_DIST = 0.6
 EPS, MIN_SAMPLES = 0.5, 15  # broad DBSCAN grouping, so that merged corners can be split
 OUT_BASE = ROOT / "outputs" / "03_anchors" / MODE / "split_compare"
 OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}"
@@ -72,13 +73,15 @@ def seat_rows(results, inv, env, seats, path) -> None:
 
 
 def main() -> None:
-    global EPS, MIN_SAMPLES, OUT
+    global EPS, MIN_SAMPLES, OUT, SPLIT_DIST
     ap = argparse.ArgumentParser()
     ap.add_argument("--eps", type=float, default=EPS)
     ap.add_argument("--min-samples", type=int, default=MIN_SAMPLES)
+    ap.add_argument("--split-dist", type=float, default=SPLIT_DIST)
     args = ap.parse_args()
-    EPS, MIN_SAMPLES = args.eps, args.min_samples
-    OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}"
+    EPS, MIN_SAMPLES, SPLIT_DIST = args.eps, args.min_samples, args.split_dist
+    tag = "" if SPLIT_DIST == 0.6 else f"_dist{SPLIT_DIST}"
+    OUT = OUT_BASE / f"eps{EPS}_ms{MIN_SAMPLES}{tag}"
     OUT.mkdir(parents=True, exist_ok=True)
     configure_style()
     cache = cache_for_mode(pdr_cache(DATA, ROOT / "outputs" / "cache" / "pdr.pkl"), MODE)
@@ -89,7 +92,9 @@ def main() -> None:
         t0 = turns_all[turns_all.environment == env].reset_index(drop=True)
         runs = {}
         for state, split in (("off", False), ("on", True)):
-            cfg = AnchorConfig(eps_m=EPS, min_samples=MIN_SAMPLES, split=split)
+            cfg = AnchorConfig(
+                eps_m=EPS, min_samples=MIN_SAMPLES, split=split, split_min_dist_m=SPLIT_DIST
+            )
             anchors, t = extract_anchors_reanchored(t0, cfg)
             trajs = aligned_trajectories(cache, t, anchors, cfg, inv.trial_id)
             runs[state] = (anchors, t, trajs)
