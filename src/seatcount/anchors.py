@@ -47,9 +47,12 @@ class AnchorConfig:
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
     # minimum separation of corners to distinguish (decided 2026-10-01)
     split_min_dist_m: float = 1.0
-    # Sequential (context-based) extraction, see extract_anchors_sequential. Tentative values.
-    seq_eps_d_m: float = 0.5  # tolerance on the walked distance from the previous anchor
-    seq_pos_tol_m: float = 1.5  # turns farther apart than this (corrected position) are separate
+    # Sequential (context-based) extraction, see extract_anchors_sequential (decided 2026-10-01).
+    # Tolerance on the walked distance d from the previous anchor grows with d, because PDR
+    # distance error accumulates: tol = max(seq_tol_min_m, seq_tol_ratio * d). 15 % = spread of d
+    # measured on single-corner anchors (9-15 %). A window needs min_samples turns (density).
+    seq_tol_ratio: float = 0.15
+    seq_tol_min_m: float = 0.3
     # only the first turn of each direction after the previous anchor is a candidate (condition 2:
     # later turns are compared from the anchor they come after, once it exists)
     seq_first_turn_only: bool = True
@@ -438,25 +441,55 @@ def trajectory_pins(turns_of_traj: pd.DataFrame, anchors: pd.DataFrame):
 
 
 # --- Sequential (context-based) extraction ----------------------------------------------------
-# An anchor is a group of turns that (1) turn in the same direction, (2) come right after the same
-# previous anchor (or the entrance), (3) after a similar walked distance from it, (4) at roughly
-# the same corrected position, (5) from at least cfg.min_trajectories trajectories.
-# Anchors are found from the entrance outwards; no iteration, so no convergence issue.
+# An anchor is a place where, after the same previous anchor (or the entrance), turns
+#   (1) in the same direction,
+#   (2) at a similar walked distance d from that anchor (|d - d_c| <= max(tol_min, ratio * d_c)),
+#   (3) are dense: at least cfg.min_samples of them fall in that window.
+# Which turns are candidates: long turns split at rate valleys (TurnConfig), turns starting
+# within the last step before the endpoint are the seating motion and excluded, and only the
+# first turn of each direction after the previous anchor is a candidate.
+# Anchors are found from the entrance outwards; one pass, no iteration.
 
 ENTRANCE = "入口"
 
 
-def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
-    """Context-based anchor extraction (conditions 1-5 above).
+def _distance_tolerance(d: np.ndarray, cfg: AnchorConfig) -> np.ndarray:
+    return np.maximum(cfg.seq_tol_min_m, cfg.seq_tol_ratio * np.abs(d))
 
-    ``turns`` needs trial_id, t_mid, x, y, s (walked distance), direction.
-    For each context (the entrance, then every new anchor), the later turns of the trajectories
-    that passed it are grouped per direction by the walked distance d from the context
-    (1-D DBSCAN with ``seq_eps_d_m`` / ``min_samples``, then the BIC split rule on d), then by
-    corrected position (links <= ``seq_pos_tol_m``). The group with the smallest d that has
-    >= min_trajectories trajectories becomes an anchor (one turn per trajectory, closest to the
-    group's median d); its trajectories continue from it as a new context. Repeated until no
-    group qualifies. Positions are corrected with the anchors passed before (as in re-anchoring).
+
+def _first_peak(d: np.ndarray, cfg: AnchorConfig) -> tuple[float, np.ndarray] | None:
+    """Centre and member mask of the nearest dense window of walked distances, or None.
+
+    Every candidate distance is tried as a window centre. Among the first run (in increasing d)
+    of windows holding >= min_samples turns, the window holding the most is the peak.
+    """
+    order = np.argsort(d)
+    ds = d[order]
+    tol = _distance_tolerance(ds, cfg)
+    counts = np.array([(np.abs(ds - c) <= w).sum() for c, w in zip(ds, tol, strict=True)])
+    ok = np.flatnonzero(counts >= cfg.min_samples)
+    if len(ok) == 0:
+        return None
+    end = ok[0]
+    while end + 1 < len(ds) and counts[end + 1] >= cfg.min_samples:
+        end += 1
+    run = np.arange(ok[0], end + 1)
+    best = run[np.argmax(counts[run])]
+    centre = float(ds[best])
+    return centre, np.abs(d - centre) <= _distance_tolerance(np.array([centre]), cfg)[0]
+
+
+def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
+    """Context-based anchor extraction: direction, distance from the previous anchor, density.
+
+    ``turns`` needs trial_id, t_mid, x, y, s (walked distance), direction; optionally
+    remain_start and step_len (for the seating-motion exclusion).
+    For each context (the entrance, then every new anchor), the first turn of each direction
+    after it is taken from every trajectory that passed it. Per direction, the nearest dense
+    window of walked distance (see _first_peak) is found; the nearer of the two directions
+    becomes an anchor and its trajectories continue from it as a new context. Repeated until no
+    window is dense enough. Anchor positions are the mean of positions corrected with the
+    anchors passed before (as in re-anchoring); position is not a condition.
     Returns (anchors, turns with ax, ay, anchor_id, context, d, n_iter=1).
     """
     cfg = cfg or AnchorConfig()
@@ -488,7 +521,7 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
     queue = [("O", {tid: (-np.inf, 0.0) for tid in pins})]
     while queue:
         ctx, active = queue.pop(0)
-        while len(active) >= cfg.min_trajectories:
+        while len(active) >= cfg.min_samples:
             cand = np.array(
                 [
                     i
@@ -508,47 +541,16 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
             if len(cand) == 0:
                 break
             d = sw[cand] - np.array([active[tids[i]][1] for i in cand])
-            groups = []
-            for direction in ("R", "L"):
-                sel = cand[dirs[cand] == direction]
-                dsel = d[dirs[cand] == direction]
-                if len(sel) < cfg.min_samples:
-                    continue
-                lab = DBSCAN(eps=cfg.seq_eps_d_m, min_samples=cfg.min_samples).fit_predict(
-                    dsel[:, None]
-                )
-                n_db = len(set(lab) - {-1})
-                for c in set(lab) - {-1}:
-                    m, dm = sel[lab == c], dsel[lab == c]
-                    if cfg.split:
-                        parts = split_cluster(
-                            np.column_stack([dm, np.zeros_like(dm)]), tids[m], cfg
-                        )[0]
-                    else:
-                        parts = [np.arange(len(m))]
-                    for q in parts:
-                        mq, dq = m[q], dm[q]
-                        pos = aligned(mq)
-                        sp = DBSCAN(eps=cfg.seq_pos_tol_m, min_samples=1).fit_predict(pos)
-                        for g in set(sp):
-                            gi = sp == g
-                            # how this group came about (for diagnosis)
-                            how = dict(
-                                n_dbscan=n_db, n_bic_parts=len(parts), n_pos_groups=len(set(sp))
-                            )
-                            groups.append((mq[gi], dq[gi], pos[gi], direction, how))
             best = None
-            for m, dm, pos, direction, how in groups:
-                med = np.median(dm)
-                order = pd.DataFrame({"tid": tids[m], "e": np.abs(dm - med), "k": range(len(m))})
-                keep = order.sort_values("e").drop_duplicates("tid").k.to_numpy()
-                if len(keep) < cfg.min_trajectories:
-                    continue
-                if best is None or med < best[4]:
-                    best = (m[keep], dm[keep], pos[keep], direction, med, how)
+            for direction in ("R", "L"):
+                sel = dirs[cand] == direction
+                peak = _first_peak(d[sel], cfg)
+                if peak is not None and (best is None or peak[0] < best[0]):
+                    best = (peak[0], cand[sel][peak[1]], d[sel][peak[1]], direction)
             if best is None:
                 break
-            m, dm, pos, direction, med, how = best
+            centre_d, m, dm, direction = best
+            pos = aligned(m)
             aid = f"#{len(found)}"
             centre = pos.mean(0)
             found.append(
@@ -560,8 +562,8 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                     sd=float(np.sqrt(pos.var(0).sum())),
                     n_trajectories=len(m),
                     context=ctx,
-                    d_median=float(med),
-                    **how,
+                    d_median=float(np.median(dm)),
+                    d_tolerance=float(_distance_tolerance(np.array([centre_d]), cfg)[0]),
                 )
             )
             assign[m], context[m], dist_from_ctx[m] = aid, ctx, dm
@@ -581,9 +583,7 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
         "n_trajectories",
         "context",
         "d_median",
-        "n_dbscan",
-        "n_bic_parts",
-        "n_pos_groups",
+        "d_tolerance",
     ]
     anchors = pd.DataFrame(found, columns=cols)
     anchors["r"] = np.hypot(anchors.x, anchors.y)
@@ -611,8 +611,6 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
         "n_trajectories",
         "context",
         "d_median",
-        "n_dbscan",
-        "n_bic_parts",
-        "n_pos_groups",
+        "d_tolerance",
     ]
     return anchors[cols], out

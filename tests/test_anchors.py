@@ -212,19 +212,26 @@ def test_sequential_separates_corners_by_walked_distance():
     assert a.loc["L1", "context"] == "入口"
     assert a.loc["R1", "context"] == "L1" and a.loc["R2", "context"] == "L1"
     assert abs(a.loc["R1", "d_median"] - 3) < 0.3 and abs(a.loc["R2", "d_median"] - 6) < 0.3
-    assert (out.anchor_id != "").all()
+    # the distance window cuts the tails of the spread, so a few turns stay unassigned
+    assert (out.anchor_id != "").mean() > 0.9
 
 
-def test_sequential_position_check_separates_branches():
-    from seatcount.anchors import extract_anchors_sequential
+def test_sequential_tolerance_grows_with_distance():
+    from seatcount.anchors import _distance_tolerance, extract_anchors_sequential
 
-    # same previous anchor, same direction, same walked distance, but far apart in position
-    turns = _seq_turns(
-        [(30, [("L", 2, 2, 0), ("R", 5, 2, 3)]), (30, [("L", 2, 2, 0), ("R", 5, 5, 0)])]
-    )
-    anchors, _ = extract_anchors_sequential(turns, SEQ_CFG)
-    r = anchors[anchors.direction == "R"]
-    assert len(r) == 2 and (r.n_trajectories == 30).all()
+    cfg = SEQ_CFG
+    assert _distance_tolerance(np.array([1.0]), cfg)[0] == pytest.approx(0.3)  # minimum
+    assert _distance_tolerance(np.array([6.0]), cfg)[0] == pytest.approx(0.9)  # 15 %
+    # corners 2.0 m and 3.0 m after the entrance: separate anchors
+    near = _seq_turns([(30, [("R", 2, 0, 2)]), (30, [("R", 3, 0, 3)])])
+    a_near, _ = extract_anchors_sequential(near, cfg)
+    assert len(a_near) == 2
+    # one corner 6 m away with +-0.6 m spread of walked distance: one anchor
+    rng = np.random.default_rng(1)
+    far = _seq_turns([(40, [("R", 6, 0, 6)])])
+    far["s"] = 6 + rng.uniform(-0.6, 0.6, len(far))
+    a_far, out = extract_anchors_sequential(far, cfg)
+    assert len(a_far) == 1 and (out.anchor_id != "").mean() > 0.95
 
 
 def test_sequential_ignores_turns_within_the_last_step():
