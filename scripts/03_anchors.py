@@ -62,13 +62,15 @@ def main() -> None:
         # 1) turn points & anchors: before vs after
         fig, axes = plt.subplots(1, 2, figsize=(20, 7))
         draw_turns(axes[0], t_raw, a_raw, "x", "y", f"環境{env}・補正前（一回クラスタリング）")
+        n_iter = int(turns.n_iter.iloc[0])
+        state = "上限で打ち切り、収束せず" if n_iter >= cfg.max_iter else "で収束"
         draw_turns(
             axes[1],
             turns,
             anchors,
             "ax",
             "ay",
-            f"環境{env}・再アンカー後（{int(turns.n_iter.iloc[0])}回反復で収束）",
+            f"環境{env}・再アンカー後（{n_iter}回反復{state}）",
         )
         axes[1].legend(loc="upper left", bbox_to_anchor=(1.01, 1), frameon=False)
         save(fig, f"env{env}_anchors_before_after.png")
