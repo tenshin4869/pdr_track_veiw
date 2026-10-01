@@ -26,7 +26,6 @@ class TurnConfig:
     split_at_valleys: bool = False  # pending decision (2026-10-01); see scripts/03m
     valley_smooth_hz: float = 1.0  # weaker smoothing, so neighbouring corners give separate valleys
     valley_prominence_deg_s: float = 10.0  # a valley must stand out this much from its neighbours
-    valley_min_sep_s: float = 0.6  # valleys closer than this belong to the same corner
 
 
 @dataclass(frozen=True)
@@ -117,14 +116,13 @@ def _split_run(
     """Split one turning run [s, e) at the valleys of the heading rate (one valley = one corner).
 
     Valleys are local extremes of the rate in the turn direction with prominence
-    >= cfg.valley_prominence_deg_s, at least cfg.valley_min_sep_s apart; the cut between two
-    valleys is where the rate comes back the most. Parts turning less than cfg.min_turn_deg are
-    merged into a neighbour.
+    >= cfg.valley_prominence_deg_s (no minimum spacing is needed: with 1 Hz smoothing valleys
+    closer than ~0.5 s do not appear, and a 0-0.6 s spacing gave identical results); the cut
+    between two valleys is where the rate comes back the most. Parts turning less than
+    cfg.min_turn_deg are merged into a neighbour.
     """
     seg = sign * rate_v[s:e]
-    pk, _ = find_peaks(
-        seg, prominence=cfg.valley_prominence_deg_s, distance=max(1, int(cfg.valley_min_sep_s * fs))
-    )
+    pk, _ = find_peaks(seg, prominence=cfg.valley_prominence_deg_s)
     if len(pk) < 2:
         return [(s, e)]
     cuts = [s + pk[i] + int(np.argmin(seg[pk[i] : pk[i + 1]])) for i in range(len(pk) - 1)]
