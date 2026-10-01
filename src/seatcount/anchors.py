@@ -45,9 +45,14 @@ class AnchorConfig:
     # Thresholds validated by simulation (docs/notes/anchor_split.md): 0 % false splits on
     # one-peaked clusters (normal and heavy-tailed), 100 % detection at 2.4 m separation.
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
-    split_min_dist_m: float = (
-        1.0  # minimum separation of corners to distinguish (decided 2026-10-01)
-    )
+    # minimum separation of corners to distinguish (decided 2026-10-01)
+    split_min_dist_m: float = 1.0
+    # Sequential (context-based) extraction, see extract_anchors_sequential. Tentative values.
+    seq_eps_d_m: float = 0.5  # tolerance on the walked distance from the previous anchor
+    seq_pos_tol_m: float = 1.5  # turns farther apart than this (corrected position) are separate
+    # only the first turn of each direction after the previous anchor is a candidate (condition 2:
+    # later turns are compared from the anchor they come after, once it exists)
+    seq_first_turn_only: bool = True
 
 
 def detect_turns(
@@ -64,7 +69,20 @@ def detect_turns(
     The turn point (x, y) is where half of the turn's heading change has been reached.
     """
     cfg = cfg or TurnConfig()
-    cols = ["t_start", "t_end", "t_mid", "x", "y", "dtheta_rad", "direction", "part", "n_parts"]
+    cols = [
+        "t_start",
+        "t_end",
+        "t_mid",
+        "x",
+        "y",
+        "s",
+        "dtheta_rad",
+        "direction",
+        "part",
+        "n_parts",
+    ]
+    # walked distance along the (uncorrected) PDR path, from the start point
+    s_steps = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(steps["x"]), np.diff(steps["y"])))])
     t = signals["t"].to_numpy()
     fs = (len(t) - 1) / (t[-1] - t[0])
     b, a = butter(2, cfg.smooth_hz / (fs / 2))
@@ -100,6 +118,7 @@ def detect_turns(
                     t_end=t[pe - 1],
                     t_mid=t_mid,
                     x=np.interp(t_mid, steps["t"], steps["x"]),
+                    s=np.interp(t_mid, steps["t"], s_steps),
                     y=np.interp(t_mid, steps["t"], steps["y"]),
                     dtheta_rad=dtheta,
                     direction="L" if sign > 0 else "R",
@@ -401,3 +420,146 @@ def trajectory_pins(turns_of_traj: pd.DataFrame, anchors: pd.DataFrame):
     c = {a.anchor_id: complex(a.x, a.y) for a in anchors.itertuples()}
     g = turns_of_traj[turns_of_traj.anchor_id != ""].sort_values("t_mid")
     return [(r.t_mid, complex(r.x, r.y), c[r.anchor_id]) for r in g.itertuples()]
+
+
+# --- Sequential (context-based) extraction ----------------------------------------------------
+# An anchor is a group of turns that (1) turn in the same direction, (2) come right after the same
+# previous anchor (or the entrance), (3) after a similar walked distance from it, (4) at roughly
+# the same corrected position, (5) from at least cfg.min_trajectories trajectories.
+# Anchors are found from the entrance outwards; no iteration, so no convergence issue.
+
+ENTRANCE = "入口"
+
+
+def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
+    """Context-based anchor extraction (conditions 1-5 above).
+
+    ``turns`` needs trial_id, t_mid, x, y, s (walked distance), direction.
+    For each context (the entrance, then every new anchor), the later turns of the trajectories
+    that passed it are grouped per direction by the walked distance d from the context
+    (1-D DBSCAN with ``seq_eps_d_m`` / ``min_samples``, then the BIC split rule on d), then by
+    corrected position (links <= ``seq_pos_tol_m``). The group with the smallest d that has
+    >= min_trajectories trajectories becomes an anchor (one turn per trajectory, closest to the
+    group's median d); its trajectories continue from it as a new context. Repeated until no
+    group qualifies. Positions are corrected with the anchors passed before (as in re-anchoring).
+    Returns (anchors, turns with ax, ay, anchor_id, context, d, n_iter=1).
+    """
+    cfg = cfg or AnchorConfig()
+    turns = turns.sort_values(["trial_id", "t_mid"]).reset_index(drop=True)
+    tids = turns["trial_id"].to_numpy()
+    tm = turns["t_mid"].to_numpy()
+    raw = turns["x"].to_numpy() + 1j * turns["y"].to_numpy()
+    sw = turns["s"].to_numpy()
+    dirs = turns["direction"].to_numpy()
+    assign = np.full(len(turns), "", dtype=object)
+    context = np.full(len(turns), "", dtype=object)
+    dist_from_ctx = np.full(len(turns), np.nan)
+    pins: dict[str, list] = {tid: [] for tid in np.unique(tids)}
+    found = []
+
+    def aligned(idx: np.ndarray) -> np.ndarray:
+        out = np.empty((len(idx), 2))
+        for k, i in enumerate(idx):
+            before = [p for p in pins[tids[i]] if p[0] < tm[i]]
+            xy = np.array([[raw[i].real, raw[i].imag]])
+            out[k] = align_points(np.array([tm[i]]), xy, before, cfg)[0]
+        return out
+
+    queue = [("O", {tid: (-np.inf, 0.0) for tid in pins})]
+    while queue:
+        ctx, active = queue.pop(0)
+        while len(active) >= cfg.min_trajectories:
+            cand = np.array(
+                [
+                    i
+                    for i in range(len(turns))
+                    if tids[i] in active and tm[i] > active[tids[i]][0] and not assign[i]
+                ],
+                dtype=int,
+            )
+            if cfg.seq_first_turn_only and len(cand):
+                first = pd.DataFrame(
+                    {"tid": tids[cand], "dir": dirs[cand], "t": tm[cand], "i": cand}
+                )
+                cand = first.sort_values("t").drop_duplicates(["tid", "dir"]).i.to_numpy()
+            if len(cand) == 0:
+                break
+            d = sw[cand] - np.array([active[tids[i]][1] for i in cand])
+            groups = []
+            for direction in ("R", "L"):
+                sel = cand[dirs[cand] == direction]
+                dsel = d[dirs[cand] == direction]
+                if len(sel) < cfg.min_samples:
+                    continue
+                lab = DBSCAN(eps=cfg.seq_eps_d_m, min_samples=cfg.min_samples).fit_predict(
+                    dsel[:, None]
+                )
+                for c in set(lab) - {-1}:
+                    m, dm = sel[lab == c], dsel[lab == c]
+                    if cfg.split:
+                        parts = split_cluster(
+                            np.column_stack([dm, np.zeros_like(dm)]), tids[m], cfg
+                        )[0]
+                    else:
+                        parts = [np.arange(len(m))]
+                    for q in parts:
+                        mq, dq = m[q], dm[q]
+                        pos = aligned(mq)
+                        sp = DBSCAN(eps=cfg.seq_pos_tol_m, min_samples=1).fit_predict(pos)
+                        for g in set(sp):
+                            gi = sp == g
+                            groups.append((mq[gi], dq[gi], pos[gi], direction))
+            best = None
+            for m, dm, pos, direction in groups:
+                med = np.median(dm)
+                order = pd.DataFrame({"tid": tids[m], "e": np.abs(dm - med), "k": range(len(m))})
+                keep = order.sort_values("e").drop_duplicates("tid").k.to_numpy()
+                if len(keep) < cfg.min_trajectories:
+                    continue
+                if best is None or med < best[4]:
+                    best = (m[keep], dm[keep], pos[keep], direction, med)
+            if best is None:
+                break
+            m, dm, pos, direction, med = best
+            aid = f"#{len(found)}"
+            centre = pos.mean(0)
+            found.append(
+                dict(
+                    tmp=aid,
+                    direction=direction,
+                    x=centre[0],
+                    y=centre[1],
+                    sd=float(np.sqrt(pos.var(0).sum())),
+                    n_trajectories=len(m),
+                    context=ctx,
+                    d_median=float(med),
+                )
+            )
+            assign[m], context[m], dist_from_ctx[m] = aid, ctx, dm
+            nxt = {}
+            for i in m:
+                pins[tids[i]].append((tm[i], raw[i], complex(*centre)))
+                nxt[tids[i]] = (tm[i], sw[i])
+                del active[tids[i]]
+            queue.append((aid, nxt))
+
+    cols = ["tmp", "direction", "x", "y", "sd", "n_trajectories", "context", "d_median"]
+    anchors = pd.DataFrame(found, columns=cols)
+    anchors["r"] = np.hypot(anchors.x, anchors.y)
+    anchors = anchors.sort_values(["direction", "r"], ignore_index=True)
+    anchors["anchor_id"] = anchors.direction + (anchors.groupby("direction").cumcount() + 1).astype(
+        str
+    )
+    rename = dict(zip(anchors.tmp, anchors.anchor_id, strict=True)) | {"O": ENTRANCE, "": ""}
+    anchors["context"] = anchors.context.map(rename)
+    xy = aligned(np.arange(len(turns)))
+    out = turns.assign(
+        ax=xy[:, 0],
+        ay=xy[:, 1],
+        anchor_id=[rename[a] for a in assign],
+        context=[rename[c] for c in context],
+        d=dist_from_ctx,
+        n_iter=1,
+    )
+    cols = ["anchor_id", "direction", "x", "y", "sd", "n_trajectories", "context", "d_median"]
+    return anchors[cols], out

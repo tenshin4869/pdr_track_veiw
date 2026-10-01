@@ -173,3 +173,55 @@ def test_brief_slowdown_inside_one_turn_is_not_split():
     sig, steps = _walk([0, 0, -45, -50, -90, -90], [2, 0.5, 0.2, 0.5, 2])
     turns = detect_turns(sig, steps, 0, 5.2, TurnConfig(split_at_valleys=True))
     assert len(turns) == 1 and np.degrees(turns.dtheta_rad.iloc[0]) < -60
+
+
+def _seq_turns(groups, seed=0):
+    """groups: list of (n, [(direction, walked_s, x, y), ...]); one trajectory per row of n."""
+    rng = np.random.default_rng(seed)
+    rows, k = [], 0
+    for n, seq in groups:
+        for _ in range(n):
+            for j, (d, s, x, y) in enumerate(seq):
+                rows.append(
+                    dict(
+                        trial_id=f"t{k}",
+                        t_mid=float(j + 1),
+                        direction=d,
+                        s=s + rng.normal(0, 0.15),
+                        x=x + rng.normal(0, 0.15),
+                        y=y + rng.normal(0, 0.15),
+                    )
+                )
+            k += 1
+    return pd.DataFrame(rows)
+
+
+SEQ_CFG = AnchorConfig(min_samples=10, min_trajectories=20)
+
+
+def test_sequential_separates_corners_by_walked_distance():
+    from seatcount.anchors import extract_anchors_sequential
+
+    # everyone turns left 2 m after the entrance; then half turn right 3 m later, half 6 m later
+    turns = _seq_turns(
+        [(30, [("L", 2, 2, 0), ("R", 5, 2, 3)]), (30, [("L", 2, 2, 0), ("R", 8, 2, 6)])]
+    )
+    anchors, out = extract_anchors_sequential(turns, SEQ_CFG)
+    a = anchors.set_index("anchor_id")
+    assert sorted(anchors.anchor_id) == ["L1", "R1", "R2"]
+    assert a.loc["L1", "context"] == "入口"
+    assert a.loc["R1", "context"] == "L1" and a.loc["R2", "context"] == "L1"
+    assert abs(a.loc["R1", "d_median"] - 3) < 0.3 and abs(a.loc["R2", "d_median"] - 6) < 0.3
+    assert (out.anchor_id != "").all()
+
+
+def test_sequential_position_check_separates_branches():
+    from seatcount.anchors import extract_anchors_sequential
+
+    # same previous anchor, same direction, same walked distance, but far apart in position
+    turns = _seq_turns(
+        [(30, [("L", 2, 2, 0), ("R", 5, 2, 3)]), (30, [("L", 2, 2, 0), ("R", 5, 5, 0)])]
+    )
+    anchors, _ = extract_anchors_sequential(turns, SEQ_CFG)
+    r = anchors[anchors.direction == "R"]
+    assert len(r) == 2 and (r.n_trajectories == 30).all()
