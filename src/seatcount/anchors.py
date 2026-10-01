@@ -39,7 +39,6 @@ class AnchorConfig:
     # Thresholds validated by simulation (docs/notes/anchor_split.md): 0 % false splits on
     # one-peaked clusters (normal and heavy-tailed), 100 % detection at 2.4 m separation.
     split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
-    split_min_ashman_d: float = 2.0  # the two peaks are separated in location, not only width
     split_min_dist_m: float = 0.6  # centres closer than ~2x a single corner's spread: keep one
 
 
@@ -215,8 +214,6 @@ def split_cluster(
     fitted. The cluster is split only if all hold:
       - BIC(1 component) - BIC(2 components) >= cfg.split_min_delta_bic (two peaks explain the
         data much better, after the penalty for extra parameters),
-      - Ashman's D = sqrt(2)|m1 - m2| / sqrt(s1^2 + s2^2) >= cfg.split_min_ashman_d (the peaks
-        differ in location; heavy tails alone give two components with the same centre),
       - the 2-D part centres are >= cfg.split_min_dist_m apart,
       - each part has >= cfg.min_trajectories trajectories.
     Parts are split again recursively. Turn angles (``dtheta``) are only logged as evidence:
@@ -236,13 +233,13 @@ def split_cluster(
     if min(len(q) for q in parts) == 0:
         return [whole], []
     m, sd = gm.means_.ravel(), np.sqrt(gm.covariances_.ravel())
+    # Ashman D: logged for reference only (not a condition; see docs/notes/anchor_split.md §6)
     ashman = float(np.sqrt(2) * abs(m[0] - m[1]) / np.sqrt(sd[0] ** 2 + sd[1] ** 2))
     centres = [xy[q].mean(0) for q in parts]
     dist = float(np.hypot(*(centres[0] - centres[1])))
     n_traj = [len(set(trial_ids[q])) for q in parts]
     ok = (
         delta_bic >= cfg.split_min_delta_bic
-        and ashman >= cfg.split_min_ashman_d
         and dist >= cfg.split_min_dist_m
         and min(n_traj) >= cfg.min_trajectories
     )
