@@ -53,6 +53,9 @@ class AnchorConfig:
     # only the first turn of each direction after the previous anchor is a candidate (condition 2:
     # later turns are compared from the anchor they come after, once it exists)
     seq_first_turn_only: bool = True
+    # turns within this many of the trajectory's own steps before the endpoint are the seating
+    # motion (turning to face the table), not corners of the route: not anchor candidates
+    seq_exclude_final_steps: float = 1.0
 
 
 def detect_turns(
@@ -80,9 +83,15 @@ def detect_turns(
         "direction",
         "part",
         "n_parts",
+        "remain",
+        "step_len",
     ]
     # walked distance along the (uncorrected) PDR path, from the start point
     s_steps = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(steps["x"]), np.diff(steps["y"])))])
+    # distance left to the end of the window (the endpoint) and this trajectory's typical step
+    s_stop = float(np.interp(t_end, steps["t"], s_steps))
+    ds = np.diff(s_steps)
+    step_len = float(np.median(ds[ds > 0])) if (ds > 0).any() else np.nan
     t = signals["t"].to_numpy()
     fs = (len(t) - 1) / (t[-1] - t[0])
     b, a = butter(2, cfg.smooth_hz / (fs / 2))
@@ -119,6 +128,8 @@ def detect_turns(
                     t_mid=t_mid,
                     x=np.interp(t_mid, steps["t"], steps["x"]),
                     s=np.interp(t_mid, steps["t"], s_steps),
+                    remain=s_stop - np.interp(t_mid, steps["t"], s_steps),
+                    step_len=step_len,
                     y=np.interp(t_mid, steps["t"], steps["y"]),
                     dtheta_rad=dtheta,
                     direction="L" if sign > 0 else "R",
@@ -451,6 +462,10 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
     raw = turns["x"].to_numpy() + 1j * turns["y"].to_numpy()
     sw = turns["s"].to_numpy()
     dirs = turns["direction"].to_numpy()
+    if "remain" in turns:
+        near_end = (turns["remain"] < cfg.seq_exclude_final_steps * turns["step_len"]).to_numpy()
+    else:
+        near_end = np.zeros(len(turns), dtype=bool)
     assign = np.full(len(turns), "", dtype=object)
     context = np.full(len(turns), "", dtype=object)
     dist_from_ctx = np.full(len(turns), np.nan)
@@ -473,7 +488,10 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                 [
                     i
                     for i in range(len(turns))
-                    if tids[i] in active and tm[i] > active[tids[i]][0] and not assign[i]
+                    if tids[i] in active
+                    and tm[i] > active[tids[i]][0]
+                    and not assign[i]
+                    and not near_end[i]
                 ],
                 dtype=int,
             )
@@ -494,6 +512,7 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                 lab = DBSCAN(eps=cfg.seq_eps_d_m, min_samples=cfg.min_samples).fit_predict(
                     dsel[:, None]
                 )
+                n_db = len(set(lab) - {-1})
                 for c in set(lab) - {-1}:
                     m, dm = sel[lab == c], dsel[lab == c]
                     if cfg.split:
@@ -508,19 +527,23 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                         sp = DBSCAN(eps=cfg.seq_pos_tol_m, min_samples=1).fit_predict(pos)
                         for g in set(sp):
                             gi = sp == g
-                            groups.append((mq[gi], dq[gi], pos[gi], direction))
+                            # how this group came about (for diagnosis)
+                            how = dict(
+                                n_dbscan=n_db, n_bic_parts=len(parts), n_pos_groups=len(set(sp))
+                            )
+                            groups.append((mq[gi], dq[gi], pos[gi], direction, how))
             best = None
-            for m, dm, pos, direction in groups:
+            for m, dm, pos, direction, how in groups:
                 med = np.median(dm)
                 order = pd.DataFrame({"tid": tids[m], "e": np.abs(dm - med), "k": range(len(m))})
                 keep = order.sort_values("e").drop_duplicates("tid").k.to_numpy()
                 if len(keep) < cfg.min_trajectories:
                     continue
                 if best is None or med < best[4]:
-                    best = (m[keep], dm[keep], pos[keep], direction, med)
+                    best = (m[keep], dm[keep], pos[keep], direction, med, how)
             if best is None:
                 break
-            m, dm, pos, direction, med = best
+            m, dm, pos, direction, med, how = best
             aid = f"#{len(found)}"
             centre = pos.mean(0)
             found.append(
@@ -533,6 +556,7 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                     n_trajectories=len(m),
                     context=ctx,
                     d_median=float(med),
+                    **how,
                 )
             )
             assign[m], context[m], dist_from_ctx[m] = aid, ctx, dm
@@ -543,7 +567,19 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
                 del active[tids[i]]
             queue.append((aid, nxt))
 
-    cols = ["tmp", "direction", "x", "y", "sd", "n_trajectories", "context", "d_median"]
+    cols = [
+        "tmp",
+        "direction",
+        "x",
+        "y",
+        "sd",
+        "n_trajectories",
+        "context",
+        "d_median",
+        "n_dbscan",
+        "n_bic_parts",
+        "n_pos_groups",
+    ]
     anchors = pd.DataFrame(found, columns=cols)
     anchors["r"] = np.hypot(anchors.x, anchors.y)
     anchors = anchors.sort_values(["direction", "r"], ignore_index=True)
@@ -561,5 +597,17 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
         d=dist_from_ctx,
         n_iter=1,
     )
-    cols = ["anchor_id", "direction", "x", "y", "sd", "n_trajectories", "context", "d_median"]
+    cols = [
+        "anchor_id",
+        "direction",
+        "x",
+        "y",
+        "sd",
+        "n_trajectories",
+        "context",
+        "d_median",
+        "n_dbscan",
+        "n_bic_parts",
+        "n_pos_groups",
+    ]
     return anchors[cols], out

@@ -225,3 +225,15 @@ def test_sequential_position_check_separates_branches():
     anchors, _ = extract_anchors_sequential(turns, SEQ_CFG)
     r = anchors[anchors.direction == "R"]
     assert len(r) == 2 and (r.n_trajectories == 30).all()
+
+
+def test_sequential_ignores_turns_within_the_last_step():
+    from seatcount.anchors import extract_anchors_sequential
+
+    turns = _seq_turns([(40, [("L", 2, 2, 0), ("R", 5, 2, 3), ("R", 5.8, 2.3, 3.1)])])
+    # the last right turn happens 0.3 m before the endpoint, steps are 0.6 m: seating motion
+    turns["step_len"] = 0.6
+    turns["remain"] = np.where(turns.t_mid == 3, 0.3, 2.0)
+    anchors, out = extract_anchors_sequential(turns, SEQ_CFG)
+    assert sorted(anchors.anchor_id) == ["L1", "R1"]
+    assert (out[out.t_mid == 3].anchor_id == "").all()
