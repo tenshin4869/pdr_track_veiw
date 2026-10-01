@@ -163,3 +163,37 @@ def loo_centroid_accuracy(xy: np.ndarray, y: np.ndarray) -> float:
             d[:, k] = np.hypot(*(xy - s / n[:, None]).T)
     d[np.isnan(d)] = np.inf
     return float((classes[d.argmin(1)] == y).mean())
+
+
+ROUTE_MODES = ("route8", "route9", "half")
+
+
+def select_routes(inv: pd.DataFrame, mode: str, seed: int = 0) -> pd.DataFrame:
+    """Choose which seat-8 route(s) enter the analysis. Routes 8 and 9 are never both used in full.
+
+    - "route8": seat 8 only via route 8;  "route9": seat 8 only via route 9.
+    - "half": per environment, N = min(#route8, #route9) seat-8 trials in total, ceil(N/2) from
+      route 8 and the rest from route 9, spread evenly over subjects (random order within each
+      subject, fixed ``seed``).
+    """
+    if mode == "route8":
+        return inv[inv.route != 9].reset_index(drop=True)
+    if mode == "route9":
+        return inv[inv.route != 8].reset_index(drop=True)
+    if mode != "half":
+        raise ValueError(f"unknown route mode: {mode} (choose from {ROUTE_MODES})")
+    rng = np.random.default_rng(seed)
+    keep = [inv[~inv.route.isin([8, 9])]]
+    for _, g in inv[inv.route.isin([8, 9])].groupby("environment"):
+        n = min((g.route == 8).sum(), (g.route == 9).sum())
+        for route, k in ((8, -(-n // 2)), (9, n // 2)):
+            r = g[g.route == route].copy()
+            r["_rand"] = rng.random(len(r))
+            r["_rank"] = r.sort_values("_rand").groupby("subject").cumcount()
+            keep.append(r.sort_values(["_rank", "_rand"]).head(k).drop(columns=["_rand", "_rank"]))
+    return pd.concat(keep).sort_values("trial_id").reset_index(drop=True)
+
+
+def cache_for_mode(cache: dict, mode: str, seed: int = 0) -> dict:
+    """Shallow copy of ``cache`` whose inventory is restricted by ``select_routes``."""
+    return {**cache, "inventory": select_routes(cache["inventory"], mode, seed), "route_mode": mode}

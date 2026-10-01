@@ -58,3 +58,34 @@ def test_load_recording_standardizes_columns_and_skips_gps(tmp_path):
     assert set(rec) == {"acc", "orientation"}
     assert list(rec["acc"].columns) == ["t", "x", "y", "z"]
     assert list(rec["orientation"].columns) == ["t", "w", "x", "y", "z"]
+
+
+def test_select_routes_modes():
+    import pandas as pd
+
+    from seatcount.experiment import select_routes
+
+    rows = []
+    for env in (1, 2):
+        for subj in ("001", "002", "003"):
+            for route in (1, 8, 9):
+                for k in range(5):
+                    rows.append(
+                        dict(
+                            trial_id=f"{subj}_{env}_{route}_{k}",
+                            subject=subj,
+                            environment=env,
+                            route=route,
+                        )
+                    )
+    inv = pd.DataFrame(rows)
+    r8 = select_routes(inv, "route8")
+    assert set(r8.route) == {1, 8} and len(r8) == 60
+    r9 = select_routes(inv, "route9")
+    assert set(r9.route) == {1, 9}
+    half = select_routes(inv, "half", seed=0)
+    for env in (1, 2):
+        h = half[half.environment == env]
+        assert (h.route == 8).sum() == 8 and (h.route == 9).sum() == 7  # 15 seat-8 trials
+        assert h[h.route.isin([8, 9])].subject.value_counts().min() >= 4  # spread over subjects
+    assert half.equals(select_routes(inv, "half", seed=0))  # reproducible
