@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 from scipy.signal import butter, filtfilt
 from sklearn.cluster import DBSCAN
+from sklearn.mixture import GaussianMixture
 
 
 @dataclass(frozen=True)
@@ -33,6 +34,13 @@ class AnchorConfig:
     max_iter: int = 10
     scale_range: tuple[float, float] = (0.9, 1.1)  # clamp of per-segment scale
     max_rot_deg: float = 20.0  # clamp of per-segment rotation
+    # Splitting a DBSCAN cluster that contains several real corners (see split_cluster).
+    split: bool = False
+    # Thresholds validated by simulation (docs/notes/anchor_split.md): 0 % false splits on
+    # one-peaked clusters (normal and heavy-tailed), 100 % detection at 2.4 m separation.
+    split_min_delta_bic: float = 10.0  # BIC(1 peak) - BIC(2 peaks); >10 = very strong evidence
+    split_min_ashman_d: float = 2.0  # the two peaks are separated in location, not only width
+    split_min_dist_m: float = 0.6  # centres closer than ~2x a single corner's spread: keep one
 
 
 def detect_turns(
@@ -196,17 +204,100 @@ def _prefix_aligned(
     return out
 
 
+def split_cluster(
+    xy: np.ndarray, trial_ids: np.ndarray, cfg: AnchorConfig, dtheta: np.ndarray | None = None
+) -> tuple[list[np.ndarray], list[dict]]:
+    """Split one cluster of turn points that may contain several real corners.
+
+    A single corner gives a one-peaked spread of turn points (PDR error, sd ~0.3-0.45 m); two
+    corners merged by DBSCAN give two peaks along the cluster's main axis. The points are
+    projected on the main axis (largest variance) and a 2-component 1-D Gaussian mixture is
+    fitted. The cluster is split only if all hold:
+      - BIC(1 component) - BIC(2 components) >= cfg.split_min_delta_bic (two peaks explain the
+        data much better, after the penalty for extra parameters),
+      - Ashman's D = sqrt(2)|m1 - m2| / sqrt(s1^2 + s2^2) >= cfg.split_min_ashman_d (the peaks
+        differ in location; heavy tails alone give two components with the same centre),
+      - the 2-D part centres are >= cfg.split_min_dist_m apart,
+      - each part has >= cfg.min_trajectories trajectories.
+    Parts are split again recursively. Turn angles (``dtheta``) are only logged as evidence:
+    neighbouring corners usually have the same angle, so angle cannot be a requirement.
+    Returns (index arrays into ``xy``, log of every test).
+    """
+    whole = np.arange(len(xy))
+    if len(set(trial_ids)) < 2 * cfg.min_trajectories:
+        return [whole], []
+    centred = xy - xy.mean(0)
+    axis = np.linalg.eigh(np.cov(centred.T))[1][:, -1]
+    proj = (centred @ axis)[:, None]
+    gm = GaussianMixture(2, n_init=5, random_state=0).fit(proj)
+    delta_bic = float(GaussianMixture(1).fit(proj).bic(proj) - gm.bic(proj))
+    lab = gm.predict(proj)
+    parts = [whole[lab == k] for k in range(2)]
+    if min(len(q) for q in parts) == 0:
+        return [whole], []
+    m, sd = gm.means_.ravel(), np.sqrt(gm.covariances_.ravel())
+    ashman = float(np.sqrt(2) * abs(m[0] - m[1]) / np.sqrt(sd[0] ** 2 + sd[1] ** 2))
+    centres = [xy[q].mean(0) for q in parts]
+    dist = float(np.hypot(*(centres[0] - centres[1])))
+    n_traj = [len(set(trial_ids[q])) for q in parts]
+    ok = (
+        delta_bic >= cfg.split_min_delta_bic
+        and ashman >= cfg.split_min_ashman_d
+        and dist >= cfg.split_min_dist_m
+        and min(n_traj) >= cfg.min_trajectories
+    )
+    log = [
+        dict(
+            n=len(xy),
+            centre=xy.mean(0).round(2).tolist(),
+            delta_bic=delta_bic,
+            ashman_d=ashman,
+            dist_m=dist,
+            parts_n_traj=n_traj,
+            parts_centre=[c.round(2).tolist() for c in centres],
+            parts_median_dtheta_deg=None
+            if dtheta is None
+            else [float(np.degrees(np.median(dtheta[q]))) for q in parts],
+            split=ok,
+        )
+    ]
+    if not ok:
+        return [whole], log
+    out = []
+    for q in parts:
+        sub, sub_log = split_cluster(
+            xy[q], trial_ids[q], cfg, None if dtheta is None else dtheta[q]
+        )
+        out += [q[s] for s in sub]
+        log += sub_log
+    return out, log
+
+
 def _cluster(turns: pd.DataFrame, xy: np.ndarray, cfg: AnchorConfig):
-    """DBSCAN per direction on ``xy``; one turn per trajectory per anchor (closest to centre)."""
+    """DBSCAN per direction on ``xy`` (+ optional split of merged corners); one turn per
+    trajectory per anchor (closest to centre). The split log is in ``anchors.attrs["split_log"]``.
+    """
     labels = np.full(len(turns), "", dtype=object)
-    found = []
+    found, split_log = [], []
+    tids = turns["trial_id"].to_numpy()
+    dth = turns["dtheta_rad"].to_numpy() if "dtheta_rad" in turns else None
     for direction in ("R", "L"):
         idx = np.flatnonzero(turns["direction"].to_numpy() == direction)
         if len(idx) < cfg.min_samples:
             continue
         cl = DBSCAN(eps=cfg.eps_m, min_samples=cfg.min_samples).fit_predict(xy[idx])
+        groups = []
         for c in set(cl) - {-1}:
             members = idx[cl == c]
+            if cfg.split:
+                parts, log = split_cluster(
+                    xy[members], tids[members], cfg, None if dth is None else dth[members]
+                )
+                split_log += [dict(direction=direction, **e) for e in log]
+                groups += [members[q] for q in parts]
+            else:
+                groups.append(members)
+        for members in groups:
             centre = xy[members].mean(0)
             d = np.hypot(*(xy[members] - centre).T)
             keep = (
@@ -231,7 +322,9 @@ def _cluster(turns: pd.DataFrame, xy: np.ndarray, cfg: AnchorConfig):
     for a in anchors.itertuples():
         labels[a.members] = a.anchor_id
     anchors["n_trajectories"] = anchors.members.map(len)
-    return anchors[["anchor_id", "direction", "x", "y", "sd", "n_trajectories"]], labels
+    anchors = anchors[["anchor_id", "direction", "x", "y", "sd", "n_trajectories"]].copy()
+    anchors.attrs["split_log"] = split_log
+    return anchors, labels
 
 
 def extract_anchors_reanchored(turns: pd.DataFrame, cfg: AnchorConfig | None = None):

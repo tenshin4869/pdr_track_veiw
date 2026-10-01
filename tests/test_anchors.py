@@ -110,3 +110,46 @@ def test_loo_centroid_accuracy():
     xy = np.array([[0, 0], [0, 0.1], [0, -0.1], [5, 0], [5, 0.1], [5, -0.1], [0.2, 0]])
     y = np.array([1, 1, 1, 2, 2, 2, 2])  # last point labelled 2 but lies in cluster 1
     assert loo_centroid_accuracy(xy, y) == pytest.approx(6 / 7)
+
+
+def _blobs(specs, seed=0):
+    """specs: list of (centre_x, centre_y, sd_x, sd_y, n); one trajectory per point."""
+    rng = np.random.default_rng(seed)
+    xy = np.vstack([rng.normal((cx, cy), (sx, sy), (n, 2)) for cx, cy, sx, sy, n in specs])
+    return xy, np.arange(len(xy)).astype(str)
+
+
+SPLIT_CFG = AnchorConfig(split=True, min_trajectories=20)
+
+
+@pytest.mark.parametrize(
+    "specs, n_parts",
+    [
+        ([(0, 0, 0.35, 0.35, 150)], 1),  # one corner
+        ([(0, 0, 0.6, 0.25, 150)], 1),  # one elongated (unimodal) corner
+        ([(0, 0, 0.3, 0.3, 100), (0.5, 0, 0.3, 0.3, 60)], 1),  # too close to resolve
+        ([(0, 0, 0.3, 0.3, 100), (1.2, 0, 0.3, 0.3, 10)], 1),  # second corner too rare
+        ([(0, 0, 0.3, 0.3, 100), (1.2, 0, 0.35, 0.35, 40)], 2),  # two corners 1.2 m apart
+        ([(0, 0, 0.35, 0.35, 80), (2.4, 0.3, 0.35, 0.35, 60)], 2),  # 2 m real (x1.2 PDR)
+        ([(0, 0, 0.3, 0.3, 60), (1.3, 0, 0.3, 0.3, 60), (2.6, 0, 0.3, 0.3, 60)], 3),  # three
+    ],
+)
+def test_split_cluster_cases(specs, n_parts):
+    from seatcount.anchors import split_cluster
+
+    xy, tids = _blobs(specs)
+    parts, _ = split_cluster(xy, tids, SPLIT_CFG)
+    assert len(parts) == n_parts
+    assert sorted(np.concatenate(parts)) == list(range(len(xy)))
+
+
+def test_split_cluster_false_positive_rate_is_low():
+    """One-peaked clusters (normal and heavy-tailed PDR errors) must almost never be split."""
+    from seatcount.anchors import split_cluster
+
+    rng = np.random.default_rng(0)
+    splits = 0
+    for _ in range(60):
+        for xy in (rng.normal(0, (0.4, 0.3), (120, 2)), rng.standard_t(3, (120, 2)) * (0.3, 0.22)):
+            splits += len(split_cluster(xy, np.arange(len(xy)).astype(str), SPLIT_CFG)[0]) > 1
+    assert splits <= 2  # of 120 clusters
