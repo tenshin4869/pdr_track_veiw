@@ -244,3 +244,13 @@ def test_sequential_ignores_turns_within_the_last_step():
     anchors, out = extract_anchors_sequential(turns, SEQ_CFG)
     assert sorted(anchors.anchor_id) == ["L1", "R1"]
     assert (out[out.t_mid == 3].anchor_id == "").all()
+
+
+def test_sequential_tails_of_a_large_corner_stay_in_it():
+    from seatcount.anchors import extract_anchors_sequential
+
+    rng = np.random.default_rng(2)
+    turns = _seq_turns([(300, [("L", 2, 2, 0)])])
+    turns["s"] = 2 + rng.normal(0, 0.4, len(turns))  # wide spread: tails beyond the window
+    anchors, out = extract_anchors_sequential(turns, AnchorConfig(min_samples=15))
+    assert len(anchors) == 1 and (out.anchor_id != "").mean() > 0.95

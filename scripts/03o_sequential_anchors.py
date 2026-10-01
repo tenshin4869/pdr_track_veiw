@@ -5,7 +5,7 @@ Candidates: long turns split at rate valleys; seating motion (turn starting with
 excluded; first turn of each direction after the previous anchor.
 Seat/route labels are used only for evaluation and plotting.
 Usage: uv run python scripts/03o_sequential_anchors.py
-Outputs (git-ignored): outputs/03_anchors/route8/sequential_v2/
+Outputs (git-ignored): outputs/03_anchors/route8/sequential_v3/
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ from seatcount.plots import draw_trajs, draw_turns
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
-OUT = ROOT / "outputs" / "03_anchors" / "route8" / "sequential_v2"
+OUT = ROOT / "outputs" / "03_anchors" / "route8" / "sequential_v3"
 LABELS = {"raw": "補正なし", "B": "補正後(方法B)"}
 
 

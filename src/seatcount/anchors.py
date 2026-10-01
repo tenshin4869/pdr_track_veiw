@@ -457,26 +457,42 @@ def _distance_tolerance(d: np.ndarray, cfg: AnchorConfig) -> np.ndarray:
     return np.maximum(cfg.seq_tol_min_m, cfg.seq_tol_ratio * np.abs(d))
 
 
-def _first_peak(d: np.ndarray, cfg: AnchorConfig) -> tuple[float, np.ndarray] | None:
-    """Centre and member mask of the nearest dense window of walked distances, or None.
+def density_profile(d: np.ndarray, cfg: AnchorConfig, step: float = 0.05):
+    """Grid of walked distances and, at each, the number of turns within the tolerance window."""
+    grid = np.arange(max(0.0, d.min() - 1.0), d.max() + 1.0 + step, step)
+    tol = _distance_tolerance(grid, cfg)
+    counts = np.array([(np.abs(d - c) <= w).sum() for c, w in zip(grid, tol, strict=True)])
+    return grid, counts
 
-    Every candidate distance is tried as a window centre. Among the first run (in increasing d)
-    of windows holding >= min_samples turns, the window holding the most is the peak.
+
+def _first_peak(d: np.ndarray, cfg: AnchorConfig) -> tuple[float, np.ndarray] | None:
+    """Centre and member mask of the nearest corner along the walked distance, or None.
+
+    A density profile is built (number of turns in the tolerance window around each distance).
+    Each peak that rises at least ``min_samples`` above the valleys around it (prominence) is
+    one corner. A corner takes every turn of its hump: from the deepest valley before it to the
+    deepest valley after it, or out to where the density drops to zero. So the tails of a large
+    corner never become separate anchors.
     """
-    order = np.argsort(d)
-    ds = d[order]
-    tol = _distance_tolerance(ds, cfg)
-    counts = np.array([(np.abs(ds - c) <= w).sum() for c, w in zip(ds, tol, strict=True)])
-    ok = np.flatnonzero(counts >= cfg.min_samples)
-    if len(ok) == 0:
+    if len(d) < cfg.min_samples:
         return None
-    end = ok[0]
-    while end + 1 < len(ds) and counts[end + 1] >= cfg.min_samples:
-        end += 1
-    run = np.arange(ok[0], end + 1)
-    best = run[np.argmax(counts[run])]
-    centre = float(ds[best])
-    return centre, np.abs(d - centre) <= _distance_tolerance(np.array([centre]), cfg)[0]
+    grid, counts = density_profile(d, cfg)
+    peaks, _ = find_peaks(np.concatenate([[0], counts, [0]]), prominence=cfg.min_samples)
+    peaks = peaks - 1  # undo the zero padding (lets peaks at the grid ends be found)
+    if len(peaks) == 0:
+        return None
+    p = peaks[0]
+    # left edge: where the density is zero before the peak
+    zero_left = np.flatnonzero(counts[:p] == 0)
+    lo = grid[zero_left[-1]] if len(zero_left) else -np.inf
+    # right edge: the deepest valley before the next peak, or where the density is zero
+    if len(peaks) > 1:
+        q = peaks[1]
+        hi = grid[p + int(np.argmin(counts[p : q + 1]))]
+    else:
+        zero_right = np.flatnonzero(counts[p:] == 0)
+        hi = grid[p + zero_right[0]] if len(zero_right) else np.inf
+    return float(grid[p]), (d > lo) & (d <= hi)
 
 
 def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = None):
@@ -485,11 +501,11 @@ def extract_anchors_sequential(turns: pd.DataFrame, cfg: AnchorConfig | None = N
     ``turns`` needs trial_id, t_mid, x, y, s (walked distance), direction; optionally
     remain_start and step_len (for the seating-motion exclusion).
     For each context (the entrance, then every new anchor), the first turn of each direction
-    after it is taken from every trajectory that passed it. Per direction, the nearest dense
-    window of walked distance (see _first_peak) is found; the nearer of the two directions
-    becomes an anchor and its trajectories continue from it as a new context. Repeated until no
-    window is dense enough. Anchor positions are the mean of positions corrected with the
-    anchors passed before (as in re-anchoring); position is not a condition.
+    after it is taken from every trajectory that passed it. Per direction, the nearest corner
+    (density peak along the walked distance, see _first_peak) is found; the nearer of the two
+    directions becomes an anchor and its trajectories continue from it as a new context.
+    Repeated until no peak is prominent enough. Anchor positions are the mean of positions
+    corrected with the anchors passed before (as in re-anchoring); position is not a condition.
     Returns (anchors, turns with ax, ay, anchor_id, context, d, n_iter=1).
     """
     cfg = cfg or AnchorConfig()
