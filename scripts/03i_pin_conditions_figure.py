@@ -28,6 +28,7 @@ GRAY, RED, PURPLE = "#9a9a9a", "#d62828", "#7b3fa0"
 def classify(t: pd.DataFrame, cfg: AnchorConfig) -> np.ndarray:
     """Re-run the last clustering step and label each turn: pin / noise / duplicate / small."""
     xy, tids = t[["ax", "ay"]].to_numpy(), t.trial_id.to_numpy()
+    ws = t.walked_split.to_numpy() if cfg.split_walked_from else None
     status = np.full(len(t), "", dtype=object)
     for d in ("R", "L"):
         idx = np.flatnonzero(t.direction.to_numpy() == d)
@@ -35,7 +36,8 @@ def classify(t: pd.DataFrame, cfg: AnchorConfig) -> np.ndarray:
         status[idx[cl == -1]] = "noise"
         for c in set(cl) - {-1}:
             mem = idx[cl == c]
-            for q in split_cluster(xy[mem], tids[mem], cfg)[0]:
+            parts = split_cluster(xy[mem], tids[mem], cfg, walked=None if ws is None else ws[mem])
+            for q in parts[0]:
                 m = mem[q]
                 d_c = np.hypot(*(xy[m] - xy[m].mean(0)).T)
                 order = pd.DataFrame({"tid": tids[m], "d": d_c, "i": m}).sort_values("d")

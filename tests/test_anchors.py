@@ -86,7 +86,11 @@ def _distorted_turns(n=60, seed=0):
         a = rng.uniform(0.8, 1.25) * np.exp(1j * np.radians(rng.uniform(-12, 12)))
         for k, (d, p) in enumerate(true):
             z = p * a + complex(*rng.normal(0, 0.05, 2))
-            rows.append(dict(trial_id=i, t_mid=float(k + 1), x=z.real, y=z.imag, direction=d))
+            rows.append(
+                dict(
+                    trial_id=i, t_mid=float(k + 1), x=z.real, y=z.imag, direction=d, s=2.0 * (k + 1)
+                )
+            )
     return pd.DataFrame(rows)
 
 
@@ -153,6 +157,69 @@ def test_split_cluster_false_positive_rate_is_low():
         for xy in (rng.normal(0, (0.4, 0.3), (120, 2)), rng.standard_t(3, (120, 2)) * (0.3, 0.22)):
             splits += len(split_cluster(xy, np.arange(len(xy)).astype(str), SPLIT_CFG)[0]) > 1
     assert splits <= 2  # of 120 clusters
+
+
+def test_split_by_walked_distance_only_when_position_cannot_split():
+    """Corners in a row (points spread evenly over 3 m, no valley in position), the far half
+    reached after 3 m more walking: position cannot split (spread out), the walked distance can."""
+    from seatcount.anchors import split_cluster
+
+    rng = np.random.default_rng(0)
+    n = 140
+    x = rng.uniform(0, 3, n)
+    xy = np.column_stack([x, rng.normal(0, 0.2, n)])
+    tids = np.arange(n).astype(str)
+    walked = 3 + 3 * (x > 1.5) + rng.normal(0, 0.4, n)
+    assert len(split_cluster(xy, tids, SPLIT_CFG)[0]) == 1
+    parts, log = split_cluster(xy, tids, SPLIT_CFG, walked=walked)
+    assert len(parts) == 2
+    assert [e["axis"] for e in log if e["split"]] == ["walked"]
+
+
+def test_position_split_is_not_overridden_by_walked_distance():
+    """Position splits a 2.4 m pair (80 / 60). The walked distance would cut 95 / 45 with a
+    larger BIC difference (15 people reached the far corner by a short way); position first
+    keeps the position split, the larger-BIC rule does not."""
+    from dataclasses import replace
+
+    from seatcount.anchors import split_cluster
+
+    rng = np.random.default_rng(1)
+    xy, tids = _blobs([(0, 0, 0.35, 0.35, 80), (2.4, 0.3, 0.35, 0.35, 60)])
+    walked = np.concatenate([rng.normal(3, 0.3, 95), rng.normal(9, 0.3, 45)])
+    parts, log = split_cluster(xy, tids, SPLIT_CFG, walked=walked)
+    assert sorted(len(p) for p in parts) == [60, 80]
+    assert not any(e["axis"] == "walked" and e["n"] == len(xy) for e in log)
+    parts_bic, _ = split_cluster(
+        xy, tids, replace(SPLIT_CFG, split_walked_rule="max_bic"), walked=walked
+    )
+    assert sorted(len(p) for p in parts_bic) != [60, 80]
+
+
+def test_compact_cluster_is_not_split_by_walked_distance():
+    """One place (compact) reached by two path lengths: not split, since an anchor is a place."""
+    from dataclasses import replace
+
+    from seatcount.anchors import split_cluster
+
+    rng = np.random.default_rng(2)
+    xy, tids = _blobs([(0, 0, 0.3, 0.3, 140)])
+    walked = np.concatenate([rng.normal(3, 0.3, 80), rng.normal(6, 0.3, 60)])
+    parts, log = split_cluster(xy, tids, SPLIT_CFG, walked=walked)
+    assert len(parts) == 1
+    assert [e["axis"] for e in log] == ["position"]
+    loose = replace(SPLIT_CFG, split_walked_only_spread=False)
+    assert len(split_cluster(xy, tids, loose, walked=walked)[0]) == 2
+
+
+def test_walked_since_anchor():
+    from seatcount.anchors import _walked_since_anchor
+
+    turns = pd.DataFrame(
+        dict(trial_id=["a", "a", "a", "b"], t_mid=[1.0, 2.0, 3.0, 1.0], s=[2.0, 5.0, 9.0, 4.0])
+    )
+    out = _walked_since_anchor(turns, np.array(["L1", "", "R1", ""], dtype=object))
+    assert out.tolist() == [2.0, 3.0, 7.0, 4.0]
 
 
 def test_long_turn_is_split_at_rate_valleys():
