@@ -5,7 +5,7 @@ Same style as scripts/05c_slide_class_panels.py (large bold text, one figure per
   (diamonds; one per seat after hand sharing, ring = seat shared by two routes), true seats
   = numbered chairs of the room (labels used only for display / evaluation)
 - counts.png : seats per furniture type, truth vs estimate, both environments
-Runs the estimation of scripts/06za_seat_count.py (setting G) via its run_env.
+Runs the estimation of scripts/06za_seat_count.py via its run_env.
 Environment 1 = no floor guide (指示なし), environment 2 = floor guide (指示あり).
 
 Usage: uv run python scripts/06zc_slide_seat_results.py
@@ -34,7 +34,7 @@ def load(name: str):
     return mod
 
 
-SC = load("06za_seat_count")  # estimation (run_env, SETTINGS)
+SC = load("06za_seat_count")  # estimation (run_env, CFG)
 SL = load("05c_slide_class_panels")  # slide style (draw_layout_big, font sizes)
 ENV_JA = {1: "指示なし", 2: "指示あり"}
 TRUE_SEATS = {"counter": 4, "table": 4}  # experiment room: counter 1-4, table 5-8
@@ -164,7 +164,7 @@ def main() -> None:
     configure_style()
     OUT.mkdir(parents=True, exist_ok=True)
     pts = pd.read_csv(ROOT / "outputs" / "06_seats" / "seat_points.csv")
-    cfg = SC.SETTINGS["G"]
+    cfg = SC.CFG
     est = {}
     for env, g in pts.groupby("environment"):
         routes, _shares, out, _res, _b, _missed = SC.run_env(g, cfg)

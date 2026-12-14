@@ -41,12 +41,3 @@ def test_turn_error_frame_and_angle():
     e = turn_error(_result([0] * 6 + [-90] * 8), 4.0)  # exact right turn, 4 m
     assert e["side"] == "right" and np.isclose(e["turn_err_deg"], 0.0)
     assert np.isclose(e["along"], 0) and np.isclose(e["across"], 0)
-
-
-def test_pdr_sigma_and_stop_sigma():
-    from seatcount.calibration import PDRErrorModel, pdr_sigma, stop_sigma
-
-    m = PDRErrorModel(sigma0_m=0.0, per_m=0.1, turn_sd_rad=0.2)
-    assert np.isclose(pdr_sigma(3.0, 0.0, m), 0.3)  # straight only
-    assert np.isclose(pdr_sigma(3.0, 2.0, m), np.sqrt(0.09 + 0.16 / 2))
-    assert np.isclose(stop_sigma(np.sqrt(12.0)), 1.0)  # uniform over the pitch

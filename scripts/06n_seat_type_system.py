@@ -1,4 +1,4 @@
-"""Step 6n: how the seat-type estimation works (requirements S2-S4), on a small made-up room.
+"""Step 6n: how the seat-type estimation works (research_overview.md §5), on a made-up room.
 
 Top: (1) seat points per representative route -> (2) blocks as tiles along their main axis ->
 (3) relation of every pair (ratio, direction difference) -> (4) furniture and seat type.

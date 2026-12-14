@@ -22,31 +22,6 @@ TURN_LEG_M = 3.0  # straight part before the turn
 
 
 @dataclass(frozen=True)
-class PDRErrorModel:
-    # Fitted on the calibration walks of 2026-10-22 (scripts/07_pdr_error.py); straight walks
-    # are one person only, so the values are tentative.
-    sigma0_m: float = 0.036  # straight: sigma(L) = sigma0 + per_m * L (per-axis sd)
-    per_m: float = 0.040
-    turn_sd_rad: float = 0.0685  # sd of the angle of one turn (3.9 deg), all 40 L-walks
-
-
-def pdr_sigma(walked_m, after_turn_m, model: PDRErrorModel | None = None):
-    """Per-axis sd of a PDR endpoint after walking ``walked_m`` without correction, the last
-    ``after_turn_m`` of it after one turn: sqrt(sigma(L)^2 + (turn_sd d)^2 / 2) (the turn only
-    moves the point across, so half of it per axis)."""
-    m = model or PDRErrorModel()
-    straight = m.sigma0_m + m.per_m * np.asarray(walked_m, float)
-    turn = m.turn_sd_rad * np.asarray(after_turn_m, float)
-    return np.sqrt(straight**2 + turn**2 / 2)
-
-
-def stop_sigma(pitch_m):
-    """sd of the stopping position along the row: anywhere in front of the seat, i.e.
-    uniform over one seat pitch -> pitch / sqrt(12)."""
-    return np.asarray(pitch_m, float) / np.sqrt(12.0)
-
-
-@dataclass(frozen=True)
 class TurnSplitConfig:
     # A step belongs to the second leg once its heading is this far from the first leg's.
     # Half of the 90 deg turn (tentative, not tuned).

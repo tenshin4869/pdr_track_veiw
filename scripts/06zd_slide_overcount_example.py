@@ -159,7 +159,7 @@ def main() -> None:
     paths = corrected_paths(g.trial_id)
     gap = max(np.hypot(*(paths[t][-1] - p)) for t, p in zip(g.trial_id, xy, strict=True))
     assert gap < 1e-6, f"path end differs from seat point by {gap}"
-    sigma = SC.SETTINGS["G"].sigma_m
+    sigma = SC.CFG.sigma_m
     draw(g, paths, blk, sigma, False, OUT / "endpoints_env1_L1-R1-R3-R2.png")
     draw(g, paths, blk, sigma, True, OUT / "endpoints_env1_L1-R1-R3-R2_spread.png")
     print("n", len(g), "s", round(blk.s, 3), "w", round(blk.w, 3))

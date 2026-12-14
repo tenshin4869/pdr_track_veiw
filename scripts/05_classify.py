@@ -1,19 +1,18 @@
 """Steps 5-6: representative sequences (draft §6.5) and classification by weighted edit
 distance (§6.6), evaluated as in §6.8, route8 mode.
 
-Input: the anchor sequences of Step 4 (``--seq``: seq3 = Step 3, seq4h = Step-4 hybrid).
+Input: the anchor sequences of Step 4 (scripts/04_passage.py, column seq3).
 Evaluation only (labels): the seat group of a trajectory is its route's most frequent Step-3
 sequence (routes sharing it form one seat group). Adoption rate (classified share) by the
 length of that sequence, purity (share of a class's members from its majority seat group),
 proposed classification vs exact match (baseline).
-Usage: uv run python scripts/05_classify.py [--seq seq3|seq4h]
+Usage: uv run python scripts/05_classify.py
 Needs outputs/04_passage/sequences.csv, outputs/03_anchors/route8/{anchors,aligned_trajectories}.csv
-Outputs (git-ignored): outputs/05_classify/<seq>/
+Outputs (git-ignored): outputs/05_classify/seq3/
   representatives.csv, classification.csv (each trajectory with its true labels), metrics.csv,
   env{e}_classes.png (trajectories of each class coloured by the true seat), env{e}_baseline.png
 """
 
-import argparse
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -34,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "20260917_実験データ"
 SRC3 = ROOT / "outputs" / "03_anchors" / "route8"
 SRC4 = ROOT / "outputs" / "04_passage"
+SEQ = "seq3"  # anchor sequences of Step 4
 
 
 def tup(s: str) -> tuple:
@@ -85,10 +85,7 @@ def class_figure(env, df, key, reps, trajs, inv, anchors, title, path):
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--seq", default="seq3", choices=["seq3", "seq4", "seq4h"])
-    args = ap.parse_args()
-    out = ROOT / "outputs" / "05_classify" / args.seq
+    out = ROOT / "outputs" / "05_classify" / SEQ
     out.mkdir(parents=True, exist_ok=True)
     configure_style()
     rcfg, ccfg = RepresentativeConfig(), ClassifyConfig()
@@ -103,7 +100,7 @@ def main() -> None:
     for env, g in seqs.groupby("environment"):
         g = g.reset_index(drop=True)
         obs = pd.DataFrame(
-            dict(trial_id=g.trial_id, seq=g[args.seq].apply(tup), term_m=g[f"{args.seq}_term"])
+            dict(trial_id=g.trial_id, seq=g[SEQ].apply(tup), term_m=g[f"{SEQ}_term"])
         )
         rep_tab = extract_representatives(list(obs.seq), rcfg)
         reps = list(rep_tab.seq[rep_tab.representative])

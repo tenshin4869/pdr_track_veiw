@@ -1,6 +1,6 @@
 # 席種推定におけるブロック間関係の判定基準(2026-10-15、2026-10-23 改訂)
 
-要件定義(`seat_estimation_requirements.md`)の S3・S4 で用いる 3 つのしきい値の意味と設定理由を、論文の本文に
+席種の推定(`research_overview.md` §5 の 3)で用いる 3 つのしきい値の意味と設定理由を、論文の本文に
 転用できる形でまとめる。実装は `seatcount.seats.SeatTypeConfig`(`crowd_ratio`・`row_ratio`・`row_angle_deg`)。
 
 ---

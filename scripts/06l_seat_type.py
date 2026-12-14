@@ -1,9 +1,9 @@
-"""Step 6l: seat-type estimation (requirements S1-S4), route8 mode, Step-3 sequences.
+"""Step 6l: seat-type estimation (research_overview.md §5), route8 mode, Step-3 sequences.
 
 S1 seat points (endpoints corrected with all anchors but the last, scripts/06_seats.py),
 S2 blocks per representative route, S3 relations of route pairs (crowded / row / separate),
 S4 furniture groups and seat type (crowded inside -> table, else counter).
-Tentative values (SeatTypeConfig, requirements D3) are NOT tuned; their margin is shown by
+Tentative values (SeatTypeConfig) are NOT tuned; their margin is shown by
 re-running with other values. Labels for evaluation only: true furniture of a route = the
 furniture of its seats with >= 10 trajectories.
 Usage: uv run python scripts/06l_seat_type.py

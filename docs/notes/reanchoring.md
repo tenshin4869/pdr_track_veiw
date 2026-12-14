@@ -1,7 +1,7 @@
 # 再アンカー方式によるアンカー抽出(草稿 6.3 節の拡張)
 
 2026-10-01 作成。実装:`src/seatcount/anchors.py`(`extract_anchors_reanchored`)、
-実行:`scripts/03_anchors.py`、パラメータ実験:`scripts/03b_anchor_sweep.py`。
+実行:`scripts/03_anchors.py`(パラメータ実験 03b は 2026-12-03 に削除、git 履歴 f488316)。
 
 ## 1. なぜ必要か
 
