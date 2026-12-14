@@ -28,6 +28,9 @@ k の正解 6/10、共有 2 回(どちらも誤り)・取りこぼし 1。
 ### 前処理
 - [ ] 歩いた距離で分割するのは「広がっている」まとまりだけ(案A:位置の 2 グループの中心の差 ≥ 1.0 m)。
       1.0 m を密集/広がりの境に流用してよいか、案B との比較、他データでの挙動(`anchor_split.md` §7.1、`AnchorConfig.split_walked_only_spread`)
+- [x] HDBSCAN との比較(2026-12-03、`scripts/03w_hdbscan_compare.py` → `outputs/03_anchors/hdbscan/`)。
+      min_cluster_size 20・min_samples 15。eom は環境1で席8の角(R3)を落として席種が崩れ 12 席、leaf は密な L1 を 2 つに割る。
+      環境2の eom+分割は DBSCAN とほぼ同じ(6 席)。DBSCAN のままと決定(ユーザー、2026-12-03)。設定 `AnchorConfig.cluster_method`
 - [ ] 両環境とも非収束(10 回打ち切り)。環境1 の距離による分割は BIC 差 10.4 で基準すれすれ
 - [ ] パラメータを同じデータで選んだことによる評価の楽観(ホールドアウト評価が必要)
 

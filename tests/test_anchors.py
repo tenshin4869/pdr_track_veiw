@@ -240,3 +240,19 @@ def test_brief_slowdown_inside_one_turn_is_not_split():
     sig, steps = _walk([0, 0, -45, -50, -90, -90], [2, 0.5, 0.2, 0.5, 2])
     turns = detect_turns(sig, steps, 0, 5.2, TurnConfig(split_at_valleys=True))
     assert len(turns) == 1 and np.degrees(turns.dtheta_rad.iloc[0]) < -60
+
+
+def test_hdbscan_keeps_a_sparse_corner_that_dbscan_drops():
+    from seatcount.anchors import _cluster
+
+    rng = np.random.default_rng(3)
+    dense = rng.normal((1.0, 0.0), 0.15, (40, 2))  # early corner: tight
+    sparse = rng.normal((4.0, 2.0), 0.6, (40, 2))  # late corner: spread by PDR drift
+    xy = np.vstack([dense, sparse])
+    turns = pd.DataFrame(dict(trial_id=np.r_[np.arange(40), np.arange(40)], direction="R"))
+    base = AnchorConfig(split=False)
+    db, _ = _cluster(turns, xy, base)
+    hdb, _ = _cluster(turns, xy, AnchorConfig(split=False, cluster_method="hdbscan"))
+    assert len(db) == 1  # eps 0.5 m is too small for the spread corner
+    assert len(hdb) == 2
+    assert np.allclose(hdb.sort_values("x")[["x", "y"]].to_numpy(), [[1, 0], [4, 2]], atol=0.3)

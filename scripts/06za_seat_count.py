@@ -73,7 +73,7 @@ def run_env(g: pd.DataFrame, cfg: CountConfig):
         # evaluation only: true seats of the route (>= 10 trajectories) and their centroids
         m = g[g.route == r]
         vc = m.seat.value_counts()
-        true = sorted(int(x) for x in vc.index[vc >= 10])
+        true = sorted(int(x) for x in vc.index[vc >= 10]) or [int(vc.index[0])]
         cent = {s: m[m.seat == s][["px", "py"]].to_numpy().mean(0) for s in true}
         label = [min(cent, key=lambda s: np.hypot(*(c - cent[s]))) for c in res[r]["seats"]]
         rows.append(

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.signal import butter, filtfilt, find_peaks
-from sklearn.cluster import DBSCAN
+from sklearn.cluster import DBSCAN, HDBSCAN
 from sklearn.mixture import GaussianMixture
 
 
@@ -35,6 +35,11 @@ class AnchorConfig:
     eps_m: float = 0.5  # DBSCAN neighbourhood radius
     min_samples: int = 15  # DBSCAN core-point threshold
     min_trajectories: int = 20  # a cluster becomes an anchor if this many trajectories turn there
+    # Clustering algorithm: "dbscan" (adopted) or "hdbscan" (no eps; min_cluster_size =
+    # min_trajectories, min_samples as above). HDBSCAN was compared and rejected by the user on
+    # 2026-12-03 (scripts/03w_hdbscan_compare.py); kept only to reproduce that comparison.
+    cluster_method: str = "dbscan"
+    hdbscan_selection: str = "eom"  # HDBSCAN cluster_selection_method: "eom" or "leaf"
     # Re-anchoring (extension of draft §6.3; see docs/notes/reanchoring.md).
     transform: str = "similarity"  # "translation" or "similarity" (rotation + scale + shift)
     max_iter: int = 10
@@ -402,6 +407,18 @@ def _walked_since_anchor(turns: pd.DataFrame, assign: np.ndarray) -> np.ndarray:
     return out
 
 
+def _labels(xy: np.ndarray, cfg: AnchorConfig) -> np.ndarray:
+    """Cluster labels of one direction's turn points (-1 = noise), draft §6.3."""
+    if cfg.cluster_method == "hdbscan":
+        return HDBSCAN(
+            min_cluster_size=cfg.min_trajectories,
+            min_samples=cfg.min_samples,
+            cluster_selection_method=cfg.hdbscan_selection,
+            copy=True,
+        ).fit_predict(xy)
+    return DBSCAN(eps=cfg.eps_m, min_samples=cfg.min_samples).fit_predict(xy)
+
+
 def _cluster(
     turns: pd.DataFrame, xy: np.ndarray, cfg: AnchorConfig, walked: np.ndarray | None = None
 ):
@@ -416,7 +433,7 @@ def _cluster(
         idx = np.flatnonzero(turns["direction"].to_numpy() == direction)
         if len(idx) < cfg.min_samples:
             continue
-        cl = DBSCAN(eps=cfg.eps_m, min_samples=cfg.min_samples).fit_predict(xy[idx])
+        cl = _labels(xy[idx], cfg)
         groups = []
         for c in set(cl) - {-1}:
             members = idx[cl == c]
